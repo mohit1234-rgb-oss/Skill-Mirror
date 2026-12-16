@@ -1,0 +1,730 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Global Safety Net (Default Deny)
+    // -------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Startup Connection Health Doc (Non-PII singleton)
+    // -------------------------------------------------------------------------
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Reusable Hardened Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        (
+          request.auth.token.email == 'anjalisinhabanka1@gmail.com' ||
+          exists(/databases/$(database)/documents/adminUsers/$(request.auth.uid))
+        );
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isHttpUrlOrEmpty(val) {
+      return val is string && val.size() <= 400 && (val == '' || val.matches('^https?://.+$'));
+    }
+
+    function isStringList(listVal, maxItems) {
+      return listVal is list &&
+        listVal.size() <= maxItems &&
+        (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'fullName', 'role', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        isBoundedString(data.email, 3, 160) &&
+        isBoundedString(data.fullName, 2, 100) &&
+        data.role in ['student', 'admin'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        isBoundedString(data.email, 3, 160) &&
+        isBoundedString(data.grantedBy, 3, 160) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSkillCatalog(data, skillId) {
+      return data.keys().hasAll(['id', 'name', 'category', 'description', 'prerequisites', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'category', 'description', 'prerequisites', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == skillId &&
+        isBoundedString(data.name, 2, 100) &&
+        data.category in [
+          'Programming Languages',
+          'Frameworks & Libraries',
+          'Databases',
+          'Developer Tools',
+          'CS Fundamentals',
+          'Cloud & DevOps',
+          'Data & AI',
+          'Security & Systems'
+        ] &&
+        isBoundedString(data.description, 4, 400) &&
+        isStringList(data.prerequisites, 12) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCareerCategory(data, categoryId) {
+      return data.keys().hasAll(['id', 'name', 'description', 'displayOrder', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'description', 'displayOrder', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == categoryId &&
+        isBoundedString(data.name, 2, 100) &&
+        isBoundedString(data.description, 4, 400) &&
+        data.displayOrder is int &&
+        data.displayOrder >= 0 &&
+        data.displayOrder <= 100 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCareerCatalog(data, careerId) {
+      return data.keys().hasAll([
+          'id', 'slug', 'title', 'category', 'description', 'responsibilities',
+          'requiredSkills', 'preferredSkills', 'technologies', 'relevantSubjects',
+          'suggestedProjects', 'specialisations', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'slug', 'title', 'category', 'description', 'responsibilities',
+          'requiredSkills', 'preferredSkills', 'technologies', 'relevantSubjects',
+          'suggestedProjects', 'specialisations', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == careerId &&
+        isValidId(data.slug) &&
+        isBoundedString(data.title, 2, 100) &&
+        data.category in [
+          'Software Engineering',
+          'Data and Artificial Intelligence',
+          'Cloud and Security',
+          'Advanced Technical Careers'
+        ] &&
+        isBoundedString(data.description, 10, 800) &&
+        isStringList(data.responsibilities, 10) &&
+        data.requiredSkills is list && data.requiredSkills.size() >= 1 && data.requiredSkills.size() <= 15 &&
+        data.preferredSkills is list && data.preferredSkills.size() <= 12 &&
+        isStringList(data.technologies, 20) &&
+        isStringList(data.relevantSubjects, 15) &&
+        isStringList(data.suggestedProjects, 10) &&
+        isStringList(data.specialisations, 10) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLearningResource(data, resourceId) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'provider', 'url', 'skillIds', 'careerIds',
+          'difficulty', 'estimatedHours', 'resourceType', 'verified', 'accessType', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'provider', 'url', 'skillIds', 'careerIds',
+          'difficulty', 'estimatedHours', 'resourceType', 'verified', 'accessType', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == resourceId &&
+        isBoundedString(data.title, 2, 160) &&
+        isBoundedString(data.description, 5, 500) &&
+        isBoundedString(data.provider, 2, 120) &&
+        isBoundedString(data.url, 10, 400) &&
+        data.url.matches('^https?://.+$') &&
+        isStringList(data.skillIds, 12) &&
+        data.skillIds.size() >= 1 &&
+        isStringList(data.careerIds, 25) &&
+        data.difficulty in ['Beginner', 'Intermediate', 'Advanced'] &&
+        data.estimatedHours is number &&
+        data.estimatedHours >= 0.5 &&
+        data.estimatedHours <= 200 &&
+        data.resourceType in [
+          'Documentation',
+          'Course',
+          'Video Tutorial',
+          'Book',
+          'Coding Practice',
+          'Technical Article',
+          'Project Guide'
+        ] &&
+        data.verified is bool &&
+        data.accessType in ['Free', 'Free Audit / Paid Certificate', 'Freemium', 'Paid'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentProfile(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'fullName', 'email', 'college', 'department', 'degree',
+          'academicYear', 'semester', 'cgpaOrPercentage', 'relevantSubjects',
+          'technicalInterests', 'preferredDomains', 'careerObjectives', 'learningPreferences',
+          'dailyStudyHours', 'availableDays', 'preferredDurationWeeks', 'targetCompletionDate',
+          'onboardingCompleted', 'onboardingStep', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'fullName', 'email', 'college', 'department', 'degree',
+          'academicYear', 'semester', 'cgpaOrPercentage', 'relevantSubjects',
+          'technicalInterests', 'preferredDomains', 'careerObjectives', 'learningPreferences',
+          'dailyStudyHours', 'availableDays', 'preferredDurationWeeks', 'targetCompletionDate',
+          'onboardingCompleted', 'onboardingStep', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isBoundedString(data.fullName, 2, 100) &&
+        isBoundedString(data.email, 3, 160) &&
+        isBoundedString(data.college, 0, 160) &&
+        isBoundedString(data.department, 0, 100) &&
+        isBoundedString(data.degree, 0, 60) &&
+        isBoundedString(data.academicYear, 0, 60) &&
+        isBoundedString(data.semester, 0, 60) &&
+        isBoundedString(data.cgpaOrPercentage, 0, 40) &&
+        isStringList(data.relevantSubjects, 20) &&
+        isStringList(data.technicalInterests, 20) &&
+        isStringList(data.preferredDomains, 4) &&
+        isBoundedString(data.careerObjectives, 0, 800) &&
+        isStringList(data.learningPreferences, 10) &&
+        data.dailyStudyHours is number &&
+        data.dailyStudyHours >= 0.5 &&
+        data.dailyStudyHours <= 12 &&
+        isStringList(data.availableDays, 7) &&
+        data.availableDays.size() >= 1 &&
+        data.preferredDurationWeeks is int &&
+        data.preferredDurationWeeks >= 1 &&
+        data.preferredDurationWeeks <= 52 &&
+        isBoundedString(data.targetCompletionDate, 0, 30) &&
+        data.onboardingCompleted is bool &&
+        data.onboardingStep is int &&
+        data.onboardingStep >= 1 &&
+        data.onboardingStep <= 5 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentSkill(data, userId, skillDocId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'skillId', 'skillName', 'category',
+          'proficiency', 'assessed', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'skillId', 'skillName', 'category',
+          'proficiency', 'assessed', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == skillDocId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidId(data.skillId) &&
+        isBoundedString(data.skillName, 1, 100) &&
+        isBoundedString(data.category, 1, 60) &&
+        data.proficiency is int &&
+        data.proficiency >= 0 &&
+        data.proficiency <= 5 &&
+        data.assessed is bool &&
+        isBoundedString(data.notes, 0, 400) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentProject(data, userId, projectId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'title', 'description', 'techStack', 'role', 'url', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'title', 'description', 'techStack', 'role', 'url', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == projectId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isBoundedString(data.title, 2, 120) &&
+        isBoundedString(data.description, 4, 600) &&
+        isStringList(data.techStack, 15) &&
+        isBoundedString(data.role, 0, 80) &&
+        isHttpUrlOrEmpty(data.url) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStudentCertification(data, userId, certId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'title', 'issuer', 'issuedDate', 'credentialUrl', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'title', 'issuer', 'issuedDate', 'credentialUrl', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == certId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isBoundedString(data.title, 2, 140) &&
+        isBoundedString(data.issuer, 2, 120) &&
+        isBoundedString(data.issuedDate, 0, 30) &&
+        isHttpUrlOrEmpty(data.credentialUrl) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSavedCareer(data, userId, careerId) {
+      return data.keys().hasAll(['userId', 'careerId', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'careerId', 'createdAt']) &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidId(data.careerId) &&
+        data.careerId == careerId &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBookmarkedResource(data, userId, resourceId) {
+      return data.keys().hasAll(['userId', 'resourceId', 'bookmarked', 'completed', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'resourceId', 'bookmarked', 'completed', 'completedAt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidId(data.resourceId) &&
+        data.resourceId == resourceId &&
+        data.bookmarked is bool &&
+        data.completed is bool &&
+        (!('completedAt' in data) || data.completedAt == null || isBoundedString(data.completedAt, 0, 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudyPlan(data, userId, planId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'careerId', 'careerTitle', 'title', 'status',
+          'weeklyHoursCapacity', 'totalWeeks', 'startDate', 'targetCompletionDate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'careerId', 'careerTitle', 'title', 'status',
+          'weeklyHoursCapacity', 'totalWeeks', 'startDate', 'targetCompletionDate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == planId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidId(data.careerId) &&
+        isBoundedString(data.careerTitle, 2, 100) &&
+        isBoundedString(data.title, 2, 140) &&
+        data.status in ['active', 'paused', 'completed'] &&
+        data.weeklyHoursCapacity is number &&
+        data.weeklyHoursCapacity >= 0.5 &&
+        data.weeklyHoursCapacity <= 84 &&
+        data.totalWeeks is int &&
+        data.totalWeeks >= 1 &&
+        data.totalWeeks <= 52 &&
+        isBoundedString(data.startDate, 4, 30) &&
+        isBoundedString(data.targetCompletionDate, 0, 30) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudyTask(data, userId, taskId) {
+      return data.keys().hasAll([
+          'id', 'planId', 'userId', 'title', 'skillId', 'skillName',
+          'weekNumber', 'dayLabel', 'estimatedHours', 'priority', 'targetDate',
+          'completed', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'planId', 'userId', 'title', 'skillId', 'skillName',
+          'weekNumber', 'dayLabel', 'estimatedHours', 'priority',
+          'resourceId', 'resourceTitle', 'resourceUrl', 'targetDate',
+          'completed', 'completedAt', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == taskId &&
+        isValidId(data.planId) &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isBoundedString(data.title, 2, 200) &&
+        isValidId(data.skillId) &&
+        isBoundedString(data.skillName, 1, 100) &&
+        data.weekNumber is int &&
+        data.weekNumber >= 1 &&
+        data.weekNumber <= 52 &&
+        isBoundedString(data.dayLabel, 2, 20) &&
+        data.estimatedHours is number &&
+        data.estimatedHours >= 0.5 &&
+        data.estimatedHours <= 12 &&
+        data.priority in ['High', 'Medium', 'Low'] &&
+        (!('resourceId' in data) || data.resourceId == null || isValidId(data.resourceId)) &&
+        (!('resourceTitle' in data) || data.resourceTitle == null || isBoundedString(data.resourceTitle, 0, 180)) &&
+        (!('resourceUrl' in data) || data.resourceUrl == null || isHttpUrlOrEmpty(data.resourceUrl)) &&
+        isBoundedString(data.targetDate, 0, 30) &&
+        data.completed is bool &&
+        (!('completedAt' in data) || data.completedAt == null || isBoundedString(data.completedAt, 0, 40)) &&
+        data.sortOrder is int &&
+        data.sortOrder >= 1 &&
+        data.sortOrder <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProgressEvent(data, userId, eventId) {
+      return data.keys().hasAll(['id', 'userId', 'eventType', 'title', 'hoursLogged', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'eventType', 'title', 'skillId', 'hoursLogged',
+          'proficiencyBefore', 'proficiencyAfter', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == eventId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.eventType in ['task_completed', 'task_reopened', 'skill_updated', 'resource_completed', 'plan_created'] &&
+        isBoundedString(data.title, 2, 220) &&
+        (!('skillId' in data) || data.skillId == null || isValidId(data.skillId)) &&
+        data.hoursLogged is number &&
+        data.hoursLogged >= 0 &&
+        data.hoursLogged <= 24 &&
+        (!('proficiencyBefore' in data) || data.proficiencyBefore == null || (data.proficiencyBefore is int && data.proficiencyBefore >= 0 && data.proficiencyBefore <= 5)) &&
+        (!('proficiencyAfter' in data) || data.proficiencyAfter == null || (data.proficiencyAfter is int && data.proficiencyAfter >= 0 && data.proficiencyAfter <= 5)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRecommendationSnapshot(data, userId, snapshotId) {
+      return data.keys().hasAll(['id', 'userId', 'topCareerId', 'topScore', 'items', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'topCareerId', 'topScore', 'items', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.id == snapshotId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidId(data.topCareerId) &&
+        data.topScore is int &&
+        data.topScore >= 0 &&
+        data.topScore <= 100 &&
+        data.items is list &&
+        data.items.size() >= 1 &&
+        data.items.size() <= 10 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSkillGapAssessment(data, userId, careerId) {
+      return data.keys().hasAll([
+          'careerId', 'userId', 'careerTitle', 'overallMatchScore',
+          'assessedRequiredCount', 'totalRequiredCount', 'topGapSkillIds', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'careerId', 'userId', 'careerTitle', 'overallMatchScore',
+          'assessedRequiredCount', 'totalRequiredCount', 'topGapSkillIds', 'updatedAt'
+        ]) &&
+        isValidId(data.careerId) &&
+        data.careerId == careerId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isBoundedString(data.careerTitle, 2, 100) &&
+        data.overallMatchScore is int &&
+        data.overallMatchScore >= 0 &&
+        data.overallMatchScore <= 100 &&
+        data.assessedRequiredCount is int &&
+        data.assessedRequiredCount >= 0 &&
+        data.totalRequiredCount is int &&
+        data.totalRequiredCount >= 0 &&
+        isStringList(data.topGapSkillIds, 15) &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Public Read-Only Catalog Collections (Admin Writable Only)
+    // -------------------------------------------------------------------------
+    match /skills/{skillId} {
+      allow get: if isValidId(skillId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(skillId) && isValidSkillCatalog(incoming(), skillId) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(skillId) && isValidSkillCatalog(incoming(), skillId) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(skillId);
+    }
+
+    match /careerCategories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(categoryId) && isValidCareerCategory(incoming(), categoryId) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(categoryId) && isValidCareerCategory(incoming(), categoryId) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    match /careers/{careerId} {
+      allow get: if isValidId(careerId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(careerId) && isValidCareerCatalog(incoming(), careerId) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(careerId) && isValidCareerCatalog(incoming(), careerId) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(careerId);
+    }
+
+    match /learningResources/{resourceId} {
+      allow get: if isValidId(resourceId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(resourceId) && isValidLearningResource(incoming(), resourceId) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(resourceId) && isValidLearningResource(incoming(), resourceId) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(resourceId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Owner-Controlled Administrator Allowlist
+    // -------------------------------------------------------------------------
+    match /adminUsers/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(userId) && isValidAdminUser(incoming(), userId) && incoming().createdAt == request.time;
+      allow delete: if isAdmin() && isValidId(userId);
+      allow update: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Users & Isolated Student Subcollections
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      // Students cannot self-assign role == 'admin' on creation
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().role == 'student' || isAdmin());
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserAccount(incoming(), userId) && (
+        (
+          isAdmin() &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'fullName', 'updatedAt'])
+        ) || (
+          isOwner(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().email == existing().email &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+
+      match /profiles/{profileId} {
+        allow get: if isValidId(profileId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(profileId) &&
+          profileId == 'main' &&
+          isValidStudentProfile(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(profileId) &&
+          isValidStudentProfile(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'college', 'department', 'degree', 'academicYear', 'semester',
+            'cgpaOrPercentage', 'relevantSubjects', 'technicalInterests', 'preferredDomains',
+            'careerObjectives', 'learningPreferences', 'dailyStudyHours', 'availableDays',
+            'preferredDurationWeeks', 'targetCompletionDate', 'onboardingCompleted',
+            'onboardingStep', 'updatedAt'
+          ]);
+        allow delete: if isAdmin() && isValidId(profileId);
+      }
+
+      match /studentSkills/{skillDocId} {
+        allow get: if isValidId(skillDocId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(skillDocId) &&
+          isValidStudentSkill(incoming(), userId, skillDocId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(skillDocId) &&
+          isValidStudentSkill(incoming(), userId, skillDocId) &&
+          incoming().id == existing().id &&
+          incoming().userId == existing().userId &&
+          incoming().skillId == existing().skillId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'skillName', 'category', 'proficiency', 'assessed', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(skillDocId);
+      }
+
+      match /projects/{projectId} {
+        allow get: if isValidId(projectId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(projectId) &&
+          isValidStudentProject(incoming(), userId, projectId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(projectId);
+      }
+
+      match /certifications/{certId} {
+        allow get: if isValidId(certId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(certId) &&
+          isValidStudentCertification(incoming(), userId, certId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(certId);
+      }
+
+      match /savedCareers/{careerId} {
+        allow get: if isValidId(careerId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(careerId) &&
+          isValidSavedCareer(incoming(), userId, careerId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(careerId);
+      }
+
+      match /bookmarkedResources/{resourceId} {
+        allow get: if isValidId(resourceId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(resourceId) &&
+          isValidBookmarkedResource(incoming(), userId, resourceId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(resourceId) &&
+          isValidBookmarkedResource(incoming(), userId, resourceId) &&
+          incoming().userId == existing().userId &&
+          incoming().resourceId == existing().resourceId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'bookmarked', 'completed', 'completedAt', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(resourceId);
+      }
+
+      match /studyPlans/{planId} {
+        allow get: if isValidId(planId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(planId) &&
+          isValidStudyPlan(incoming(), userId, planId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isValidId(planId) && isValidStudyPlan(incoming(), userId, planId) && (
+          isAdmin() || (
+            isOwner(userId) &&
+            existing().status != 'completed' &&
+            incoming().id == existing().id &&
+            incoming().userId == existing().userId &&
+            incoming().careerId == existing().careerId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'targetCompletionDate', 'updatedAt'])
+          )
+        );
+        allow delete: if isOwner(userId) && isValidId(planId);
+      }
+
+      match /studyTasks/{taskId} {
+        allow get: if isValidId(taskId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        // Master Gate + Atomicity: task must reference an existing or batch-created non-completed studyPlan owned by userId
+        allow create: if isOwner(userId) &&
+          isValidId(taskId) &&
+          isValidStudyTask(incoming(), userId, taskId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)/studyPlans/$(incoming().planId)) &&
+          getAfter(/databases/$(database)/documents/users/$(userId)/studyPlans/$(incoming().planId)).data.status != 'completed';
+        allow update: if isOwner(userId) &&
+          isValidId(taskId) &&
+          isValidStudyTask(incoming(), userId, taskId) &&
+          incoming().id == existing().id &&
+          incoming().planId == existing().planId &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'completed', 'completedAt', 'title', 'priority', 'targetDate',
+            'estimatedHours', 'weekNumber', 'sortOrder', 'updatedAt'
+          ]) &&
+          get(/databases/$(database)/documents/users/$(userId)/studyPlans/$(existing().planId)).data.status != 'completed';
+        allow delete: if isOwner(userId) &&
+          isValidId(taskId) &&
+          (
+            !existsAfter(/databases/$(database)/documents/users/$(userId)/studyPlans/$(existing().planId)) ||
+            get(/databases/$(database)/documents/users/$(userId)/studyPlans/$(existing().planId)).data.status != 'completed'
+          );
+      }
+
+      match /progressEvents/{eventId} {
+        allow get: if isValidId(eventId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(eventId) &&
+          isValidProgressEvent(incoming(), userId, eventId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(eventId);
+      }
+
+      match /careerRecommendations/{snapshotId} {
+        allow get: if isValidId(snapshotId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(snapshotId) &&
+          isValidRecommendationSnapshot(incoming(), userId, snapshotId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(snapshotId);
+      }
+
+      match /skillGapAssessments/{careerId} {
+        allow get: if isValidId(careerId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create, update: if isOwner(userId) &&
+          isValidId(careerId) &&
+          isValidSkillGapAssessment(incoming(), userId, careerId) &&
+          incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(careerId);
+      }
+    }
+  }
+}

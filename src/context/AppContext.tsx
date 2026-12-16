@@ -1,0 +1,787 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  auth,
+  authFetch,
+  logOutFirebase,
+  loginWithEmailPassword,
+  registerWithEmailPassword,
+  sendResetPasswordEmail,
+  signInWithGoogle,
+} from '../lib/firebase.ts';
+import {
+  addStudentCertificationDoc,
+  addStudentProjectDoc,
+  addStudyTaskDoc,
+  createGeneratedStudyPlanDoc,
+  deleteStudentCertificationDoc,
+  deleteStudentProjectDoc,
+  deleteStudentSkillDoc,
+  deleteStudyPlanDoc,
+  deleteStudyTaskDoc,
+  ensureUserAccountAndProfile,
+  loadPublicCatalog,
+  loadUserWorkspaceData,
+  saveRecommendationSnapshotDoc,
+  saveSkillGapAssessmentDoc,
+  saveStudentProfileDoc,
+  toggleResourceBookmarkDoc,
+  toggleResourceCompletedDoc,
+  toggleSavedCareerDoc,
+  updateStudyPlanStatusDoc,
+  updateStudyTaskDoc,
+  upsertStudentSkillDoc,
+} from '../lib/firestoreService.ts';
+import { calculateProfileCompletion, rankCareersForStudent } from '../shared/matching.ts';
+import { analyzeSkillGaps } from '../shared/skillGap.ts';
+import { buildPersonalizedStudyPlan, computeProgressAnalytics } from '../shared/studyPlanner.ts';
+import type {
+  AuthUser,
+  Career,
+  CareerMatchResult,
+  LearningResource,
+  ProficiencyLevel,
+  ProfileCompletionResult,
+  ProgressAnalytics,
+  ProgressEvent,
+  SkillCatalogItem,
+  SkillGapReport,
+  StudentCertification,
+  StudentProfile,
+  StudentProject,
+  StudentSkill,
+  StudyPlan,
+  StudyTask,
+} from '../shared/types.ts';
+
+export interface RecommendationSnapshot {
+  id: string;
+  topCareerId: string;
+  topScore: number;
+  items: Array<{ careerId: string; careerTitle: string; matchScore: number }>;
+  createdAt: string;
+}
+
+export interface WorkspaceState {
+  profile: StudentProfile | null;
+  skills: StudentSkill[];
+  projects: StudentProject[];
+  certifications: StudentCertification[];
+  savedCareerIds: string[];
+  bookmarkedResourceIds: string[];
+  completedResourceIds: string[];
+  studyPlans: StudyPlan[];
+  progressEvents: ProgressEvent[];
+  recommendationsHistory: RecommendationSnapshot[];
+  matches: CareerMatchResult[];
+  profileCompletion: ProfileCompletionResult;
+  progressAnalytics: ProgressAnalytics;
+  catalog: {
+    skills: SkillCatalogItem[];
+    careers: Career[];
+    resources: LearningResource[];
+  };
+}
+
+interface AppContextValue {
+  authReady: boolean;
+  firebaseUser: User | null;
+  user: AuthUser | null;
+  workspace: WorkspaceState | null;
+  publicCatalog: {
+    skills: SkillCatalogItem[];
+    careers: Career[];
+    resources: LearningResource[];
+  };
+  loadingWorkspace: boolean;
+  error: string | null;
+  clearError: () => void;
+  loginWithEmail: (email: string, password: string) => Promise<AuthUser>;
+  registerWithEmail: (payload: {
+    fullName: string;
+    email: string;
+    password: string;
+    college?: string;
+    department?: string;
+  }) => Promise<AuthUser>;
+  loginWithGoogle: () => Promise<AuthUser>;
+  requestPasswordReset: (email: string) => Promise<void>;
+  logout: () => Promise<void>;
+  refreshWorkspace: () => Promise<void>;
+  refreshPublicCatalog: () => Promise<void>;
+  saveProfile: (payload: Omit<StudentProfile, 'userId' | 'email' | 'updatedAt'>) => Promise<void>;
+  upsertSkill: (input: {
+    skillId: string;
+    skillName: string;
+    category: StudentSkill['category'];
+    proficiency: ProficiencyLevel;
+    assessed: boolean;
+    notes: string;
+  }) => Promise<void>;
+  deleteSkill: (skillDocId: string) => Promise<void>;
+  addProject: (input: {
+    title: string;
+    description: string;
+    techStack: string[];
+    role: string;
+    url: string;
+  }) => Promise<void>;
+  deleteProject: (projectId: string) => Promise<void>;
+  addCertification: (input: {
+    title: string;
+    issuer: string;
+    issuedDate: string;
+    credentialUrl: string;
+  }) => Promise<void>;
+  deleteCertification: (certId: string) => Promise<void>;
+  toggleSavedCareer: (careerId: string) => Promise<void>;
+  saveMatchSnapshot: () => Promise<void>;
+  getSkillGapReport: (careerId: string) => SkillGapReport | null;
+  persistSkillGapAssessment: (report: SkillGapReport) => Promise<void>;
+  toggleResourceBookmark: (resourceId: string) => Promise<void>;
+  toggleResourceCompleted: (resource: LearningResource) => Promise<void>;
+  generateStudyPlan: (options: {
+    careerId: string;
+    dailyStudyHours?: number;
+    availableDays?: string[];
+    preferredDurationWeeks?: number;
+    startDate?: string;
+  }) => Promise<string>;
+  updateStudyPlanStatus: (planId: string, status: StudyPlan['status']) => Promise<void>;
+  deleteStudyPlan: (planId: string) => Promise<void>;
+  addStudyTask: (
+    planId: string,
+    input: {
+      title: string;
+      skillId: string;
+      skillName: string;
+      weekNumber: number;
+      dayLabel: string;
+      estimatedHours: number;
+      priority: StudyTask['priority'];
+      targetDate: string;
+      resourceId: string | null;
+    },
+  ) => Promise<void>;
+  updateStudyTask: (
+    task: StudyTask,
+    patch: Partial<
+      Pick<
+        StudyTask,
+        'completed' | 'title' | 'priority' | 'targetDate' | 'estimatedHours' | 'weekNumber' | 'sortOrder'
+      >
+    >,
+  ) => Promise<void>;
+  deleteStudyTask: (taskId: string) => Promise<void>;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+export function formatFirebaseAuthError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password') || raw.includes('auth/user-not-found')) {
+    return 'Incorrect email or password. Please verify your credentials or reset your password.';
+  }
+  if (raw.includes('auth/email-already-in-use')) {
+    return 'An account with this email already exists. Please sign in instead.';
+  }
+  if (raw.includes('auth/weak-password')) {
+    return 'Please choose a stronger password with at least 8 characters.';
+  }
+  if (raw.includes('auth/popup-closed-by-user')) {
+    return 'Google Sign-In popup was closed before finishing.';
+  }
+  if (raw.includes('auth/operation-not-allowed')) {
+    return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication > Sign-in method). You can use Google Sign-In immediately or enable Email/Password in Firebase Console.';
+  }
+  if (raw.includes('auth/too-many-requests')) {
+    return 'Too many attempts. Please wait a moment before trying again.';
+  }
+  return raw || 'Authentication failed. Please try again.';
+}
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
+  const [publicCatalog, setPublicCatalog] = useState<{
+    skills: SkillCatalogItem[];
+    careers: Career[];
+    resources: LearningResource[];
+  }>({ skills: [], careers: [], resources: [] });
+  const [loadingWorkspace, setLoadingWorkspace] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pendingRegOverridesRef = useRef<{
+    email: string;
+    fullName?: string;
+    college?: string;
+    department?: string;
+  } | null>(null);
+
+  const clearError = useCallback(() => setError(null), []);
+
+  const refreshPublicCatalog = useCallback(async () => {
+    const bundle = await loadPublicCatalog();
+    setPublicCatalog({
+      skills: bundle.skills,
+      careers: bundle.careers,
+      resources: bundle.resources,
+    });
+  }, []);
+
+  const assembleWorkspace = useCallback(
+    async (uid: string, catalogOverride?: { skills: SkillCatalogItem[]; careers: Career[]; resources: LearningResource[] }) => {
+      setLoadingWorkspace(true);
+      try {
+        const [raw, catalog] = await Promise.all([
+          loadUserWorkspaceData(uid),
+          catalogOverride ? Promise.resolve(catalogOverride) : loadPublicCatalog(),
+        ]);
+
+        const matches = rankCareersForStudent(
+          catalog.careers,
+          raw.profile,
+          raw.skills,
+          catalog.skills,
+          raw.projects,
+          raw.certifications,
+        );
+        const profileCompletion = calculateProfileCompletion(
+          raw.profile,
+          raw.skills,
+          raw.projects,
+          raw.certifications,
+        );
+        const progressAnalytics = computeProgressAnalytics(
+          raw.studyPlans,
+          raw.progressEvents,
+          raw.skills,
+          raw.completedResourceIds,
+        );
+
+        setPublicCatalog({
+          skills: catalog.skills,
+          careers: catalog.careers,
+          resources: catalog.resources,
+        });
+        setWorkspace({
+          ...raw,
+          matches,
+          profileCompletion,
+          progressAnalytics,
+          catalog: {
+            skills: catalog.skills,
+            careers: catalog.careers,
+            resources: catalog.resources,
+          },
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load SkillMirror workspace.');
+      } finally {
+        setLoadingWorkspace(false);
+      }
+    },
+    [],
+  );
+
+  const syncUserToCloudSql = useCallback(
+    async (authUser: AuthUser, overrides?: { college?: string; department?: string }) => {
+      try {
+        await authFetch('/api/users/sync', {
+          method: 'POST',
+          body: JSON.stringify({
+            fullName: authUser.fullName,
+            college: overrides?.college,
+            department: overrides?.department,
+          }),
+        });
+      } catch {
+        // Non-blocking: Firestore remains primary real-time store
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    let mounted = true;
+    void refreshPublicCatalog();
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!mounted) return;
+      setFirebaseUser(fbUser);
+
+      if (!fbUser) {
+        setUser(null);
+        setWorkspace(null);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        const pending = pendingRegOverridesRef.current;
+        const matchedOverrides =
+          pending && fbUser.email && pending.email.toLowerCase() === fbUser.email.toLowerCase()
+            ? { fullName: pending.fullName, college: pending.college, department: pending.department }
+            : undefined;
+        const authUser = await ensureUserAccountAndProfile(fbUser, matchedOverrides);
+        if (!mounted) return;
+        setUser(authUser);
+        await assembleWorkspace(fbUser.uid);
+        void syncUserToCloudSql(authUser, matchedOverrides);
+        if (matchedOverrides) {
+          pendingRegOverridesRef.current = null;
+        }
+      } catch (err) {
+        if (mounted) {
+          setError(err instanceof Error ? err.message : 'Failed to initialize user session.');
+        }
+      } finally {
+        if (mounted) setAuthReady(true);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, [assembleWorkspace, refreshPublicCatalog, syncUserToCloudSql]);
+
+  const refreshWorkspace = useCallback(async () => {
+    if (!firebaseUser) return;
+    await assembleWorkspace(firebaseUser.uid);
+  }, [assembleWorkspace, firebaseUser]);
+
+  const loginWithEmail = useCallback(
+    async (email: string, password: string): Promise<AuthUser> => {
+      setError(null);
+      try {
+        const cred = await loginWithEmailPassword(email, password);
+        const authUser = await ensureUserAccountAndProfile(cred.user);
+        setUser(authUser);
+        await assembleWorkspace(cred.user.uid);
+        void syncUserToCloudSql(authUser);
+        return authUser;
+      } catch (err) {
+        const msg = formatFirebaseAuthError(err);
+        setError(msg);
+        throw new Error(msg);
+      }
+    },
+    [assembleWorkspace, syncUserToCloudSql],
+  );
+
+  const registerWithEmail = useCallback(
+    async (payload: {
+      fullName: string;
+      email: string;
+      password: string;
+      college?: string;
+      department?: string;
+    }): Promise<AuthUser> => {
+      setError(null);
+      pendingRegOverridesRef.current = {
+        email: payload.email.trim(),
+        fullName: payload.fullName,
+        college: payload.college,
+        department: payload.department,
+      };
+      try {
+        const fbUser = await registerWithEmailPassword(payload.email, payload.password, payload.fullName);
+        const authUser = await ensureUserAccountAndProfile(fbUser, {
+          fullName: payload.fullName,
+          college: payload.college,
+          department: payload.department,
+        });
+        setUser(authUser);
+        await assembleWorkspace(fbUser.uid);
+        void syncUserToCloudSql(authUser, {
+          college: payload.college,
+          department: payload.department,
+        });
+        pendingRegOverridesRef.current = null;
+        return authUser;
+      } catch (err) {
+        pendingRegOverridesRef.current = null;
+        const msg = formatFirebaseAuthError(err);
+        setError(msg);
+        throw new Error(msg);
+      }
+    },
+    [assembleWorkspace, syncUserToCloudSql],
+  );
+
+  const loginWithGoogle = useCallback(async (): Promise<AuthUser> => {
+    setError(null);
+    try {
+      const cred = await signInWithGoogle();
+      const authUser = await ensureUserAccountAndProfile(cred.user);
+      setUser(authUser);
+      await assembleWorkspace(cred.user.uid);
+      void syncUserToCloudSql(authUser);
+      return authUser;
+    } catch (err) {
+      const msg = formatFirebaseAuthError(err);
+      setError(msg);
+      throw new Error(msg);
+    }
+  }, [assembleWorkspace, syncUserToCloudSql]);
+
+  const requestPasswordReset = useCallback(async (email: string) => {
+    setError(null);
+    try {
+      await sendResetPasswordEmail(email);
+    } catch (err) {
+      const msg = formatFirebaseAuthError(err);
+      setError(msg);
+      throw new Error(msg);
+    }
+  }, []);
+
+  const logout = useCallback(async () => {
+    await logOutFirebase();
+    setUser(null);
+    setWorkspace(null);
+  }, []);
+
+  const saveProfile = useCallback(
+    async (payload: Omit<StudentProfile, 'userId' | 'email' | 'updatedAt'>) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await saveStudentProfileDoc(firebaseUser.uid, payload, firebaseUser.email ?? '');
+      await assembleWorkspace(firebaseUser.uid);
+      if (user) {
+        void syncUserToCloudSql(
+          { ...user, fullName: payload.fullName },
+          { college: payload.college, department: payload.department },
+        );
+      }
+    },
+    [assembleWorkspace, firebaseUser, syncUserToCloudSql, user],
+  );
+
+  const upsertSkill = useCallback(
+    async (input: {
+      skillId: string;
+      skillName: string;
+      category: StudentSkill['category'];
+      proficiency: ProficiencyLevel;
+      assessed: boolean;
+      notes: string;
+    }) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await upsertStudentSkillDoc(firebaseUser.uid, input);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const deleteSkill = useCallback(
+    async (skillDocId: string) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await deleteStudentSkillDoc(firebaseUser.uid, skillDocId);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const addProject = useCallback(
+    async (input: {
+      title: string;
+      description: string;
+      techStack: string[];
+      role: string;
+      url: string;
+    }) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await addStudentProjectDoc(firebaseUser.uid, input);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const deleteProject = useCallback(
+    async (projectId: string) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await deleteStudentProjectDoc(firebaseUser.uid, projectId);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const addCertification = useCallback(
+    async (input: {
+      title: string;
+      issuer: string;
+      issuedDate: string;
+      credentialUrl: string;
+    }) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await addStudentCertificationDoc(firebaseUser.uid, input);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const deleteCertification = useCallback(
+    async (certId: string) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await deleteStudentCertificationDoc(firebaseUser.uid, certId);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const toggleSavedCareer = useCallback(
+    async (careerId: string) => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const currentlySaved = workspace.savedCareerIds.includes(careerId);
+      await toggleSavedCareerDoc(firebaseUser.uid, careerId, currentlySaved);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser, workspace],
+  );
+
+  const saveMatchSnapshot = useCallback(async () => {
+    if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+    const top = workspace.matches[0];
+    if (!top) return;
+    const randSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 12)
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const id = `rec-${randSuffix}`;
+    const items = workspace.matches.slice(0, 5).map((m) => ({
+      careerId: m.careerId,
+      careerTitle: m.careerTitle,
+      matchScore: m.matchScore,
+    }));
+    await saveRecommendationSnapshotDoc(firebaseUser.uid, {
+      id,
+      topCareerId: top.careerId,
+      topScore: top.matchScore,
+      items,
+    });
+    void authFetch('/api/matches/snapshot', {
+      method: 'POST',
+      body: JSON.stringify({
+        id,
+        topCareerId: top.careerId,
+        topScore: top.matchScore,
+        items,
+      }),
+    }).catch(() => {});
+    await assembleWorkspace(firebaseUser.uid);
+  }, [assembleWorkspace, firebaseUser, workspace]);
+
+  const getSkillGapReport = useCallback(
+    (careerId: string): SkillGapReport | null => {
+      const catalog = workspace?.catalog ?? publicCatalog;
+      const career = catalog.careers.find((c) => c.id === careerId || c.slug === careerId);
+      if (!career) return null;
+      return analyzeSkillGaps(
+        career,
+        workspace?.skills ?? [],
+        catalog.skills,
+        catalog.resources,
+        workspace?.profile ?? null,
+        workspace?.projects ?? [],
+        workspace?.certifications ?? [],
+      );
+    },
+    [publicCatalog, workspace],
+  );
+
+  const persistSkillGapAssessment = useCallback(
+    async (report: SkillGapReport) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await saveSkillGapAssessmentDoc(firebaseUser.uid, {
+        careerId: report.careerId,
+        careerTitle: report.careerTitle,
+        overallMatchScore: report.overallMatchScore,
+        assessedRequiredCount: report.assessedRequiredCount,
+        totalRequiredCount: report.totalRequiredCount,
+        topGapSkillIds: report.recommendedSequence.slice(0, 8).map((g) => g.skillId),
+      });
+    },
+    [firebaseUser],
+  );
+
+  const toggleResourceBookmark = useCallback(
+    async (resourceId: string) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await toggleResourceBookmarkDoc(firebaseUser.uid, resourceId);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const toggleResourceCompleted = useCallback(
+    async (resource: LearningResource) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await toggleResourceCompletedDoc(firebaseUser.uid, resource);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const generateStudyPlan = useCallback(
+    async (options: {
+      careerId: string;
+      dailyStudyHours?: number;
+      availableDays?: string[];
+      preferredDurationWeeks?: number;
+      startDate?: string;
+    }) => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const career = workspace.catalog.careers.find((c) => c.id === options.careerId);
+      if (!career) throw new Error('Target career not found.');
+      const gapReport = analyzeSkillGaps(
+        career,
+        workspace.skills,
+        workspace.catalog.skills,
+        workspace.catalog.resources,
+        workspace.profile,
+        workspace.projects,
+        workspace.certifications,
+      );
+      const draft = buildPersonalizedStudyPlan(gapReport, workspace.profile, options);
+      const planId = await createGeneratedStudyPlanDoc(firebaseUser.uid, draft);
+      await assembleWorkspace(firebaseUser.uid);
+      return planId;
+    },
+    [assembleWorkspace, firebaseUser, workspace],
+  );
+
+  const updateStudyPlanStatus = useCallback(
+    async (planId: string, status: StudyPlan['status']) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await updateStudyPlanStatusDoc(firebaseUser.uid, planId, status);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const deleteStudyPlan = useCallback(
+    async (planId: string) => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const plan = workspace.studyPlans.find((p) => p.id === planId);
+      const taskIds = plan ? plan.tasks.map((t) => t.id) : [];
+      await deleteStudyPlanDoc(firebaseUser.uid, planId, taskIds);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser, workspace],
+  );
+
+  const addStudyTask = useCallback(
+    async (
+      planId: string,
+      input: {
+        title: string;
+        skillId: string;
+        skillName: string;
+        weekNumber: number;
+        dayLabel: string;
+        estimatedHours: number;
+        priority: StudyTask['priority'];
+        targetDate: string;
+        resourceId: string | null;
+      },
+    ) => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const plan = workspace.studyPlans.find((p) => p.id === planId);
+      const maxSort = plan ? plan.tasks.reduce((m, t) => Math.max(m, t.sortOrder), 0) : 0;
+      const resource = input.resourceId
+        ? workspace.catalog.resources.find((r) => r.id === input.resourceId) ?? null
+        : null;
+      await addStudyTaskDoc(firebaseUser.uid, planId, {
+        title: input.title,
+        skillId: input.skillId,
+        skillName: input.skillName,
+        weekNumber: input.weekNumber,
+        dayLabel: input.dayLabel,
+        estimatedHours: input.estimatedHours,
+        priority: input.priority,
+        targetDate: input.targetDate,
+        resource,
+        sortOrder: maxSort + 1,
+      });
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser, workspace],
+  );
+
+  const updateStudyTask = useCallback(
+    async (
+      task: StudyTask,
+      patch: Partial<
+        Pick<
+          StudyTask,
+          'completed' | 'title' | 'priority' | 'targetDate' | 'estimatedHours' | 'weekNumber' | 'sortOrder'
+        >
+      >,
+    ) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await updateStudyTaskDoc(firebaseUser.uid, task, patch);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const deleteStudyTask = useCallback(
+    async (taskId: string) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await deleteStudyTaskDoc(firebaseUser.uid, taskId);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  return (
+    <AppContext.Provider
+      value={{
+        authReady,
+        firebaseUser,
+        user,
+        workspace,
+        publicCatalog,
+        loadingWorkspace,
+        error,
+        clearError,
+        loginWithEmail,
+        registerWithEmail,
+        loginWithGoogle,
+        requestPasswordReset,
+        logout,
+        refreshWorkspace,
+        refreshPublicCatalog,
+        saveProfile,
+        upsertSkill,
+        deleteSkill,
+        addProject,
+        deleteProject,
+        addCertification,
+        deleteCertification,
+        toggleSavedCareer,
+        saveMatchSnapshot,
+        getSkillGapReport,
+        persistSkillGapAssessment,
+        toggleResourceBookmark,
+        toggleResourceCompleted,
+        generateStudyPlan,
+        updateStudyPlanStatus,
+        deleteStudyPlan,
+        addStudyTask,
+        updateStudyTask,
+        deleteStudyTask,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+}
+
+export function useApp() {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}

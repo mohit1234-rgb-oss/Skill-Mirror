@@ -1,0 +1,485 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated SkillMirror user identity document with non-escalatable role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["student", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "fullName", "role", "createdAt", "updatedAt"]
+    },
+    "AdminUserRecord": {
+      "title": "AdminUserRecord",
+      "description": "Owner-provisioned administrator registry keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "grantedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "SkillCatalog": {
+      "title": "SkillCatalog",
+      "description": "Master technical skill entry with prerequisites.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Programming Languages",
+            "Frameworks & Libraries",
+            "Databases",
+            "Developer Tools",
+            "CS Fundamentals",
+            "Cloud & DevOps",
+            "Data & AI",
+            "Security & Systems"
+          ]
+        },
+        "description": { "type": "string", "minLength": 4, "maxLength": 400 },
+        "prerequisites": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "category", "description", "prerequisites", "updatedAt"]
+    },
+    "CareerCategoryDoc": {
+      "title": "CareerCategoryDoc",
+      "description": "Engineering career domain category metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 400 },
+        "displayOrder": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "displayOrder", "updatedAt"]
+    },
+    "CareerCatalog": {
+      "title": "CareerCatalog",
+      "description": "Structured engineering career profile with required and preferred skills.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Software Engineering",
+            "Data and Artificial Intelligence",
+            "Cloud and Security",
+            "Advanced Technical Careers"
+          ]
+        },
+        "description": { "type": "string", "minLength": 10, "maxLength": 800 },
+        "responsibilities": { "type": "array" },
+        "requiredSkills": { "type": "array" },
+        "preferredSkills": { "type": "array" },
+        "technologies": { "type": "array" },
+        "relevantSubjects": { "type": "array" },
+        "suggestedProjects": { "type": "array" },
+        "specialisations": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "slug",
+        "title",
+        "category",
+        "description",
+        "responsibilities",
+        "requiredSkills",
+        "preferredSkills",
+        "technologies",
+        "relevantSubjects",
+        "suggestedProjects",
+        "specialisations",
+        "updatedAt"
+      ]
+    },
+    "LearningResourceDoc": {
+      "title": "LearningResourceDoc",
+      "description": "Verified external learning resource mapped to skills and careers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "provider": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "url": { "type": "string", "maxLength": 400, "pattern": "^https?://.+$" },
+        "skillIds": { "type": "array" },
+        "careerIds": { "type": "array" },
+        "difficulty": { "type": "string", "enum": ["Beginner", "Intermediate", "Advanced"] },
+        "estimatedHours": { "type": "number" },
+        "resourceType": {
+          "type": "string",
+          "enum": [
+            "Documentation",
+            "Course",
+            "Video Tutorial",
+            "Book",
+            "Coding Practice",
+            "Technical Article",
+            "Project Guide"
+          ]
+        },
+        "verified": { "type": "boolean" },
+        "accessType": {
+          "type": "string",
+          "enum": ["Free", "Free Audit / Paid Certificate", "Freemium", "Paid"]
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "description",
+        "provider",
+        "url",
+        "skillIds",
+        "careerIds",
+        "difficulty",
+        "estimatedHours",
+        "resourceType",
+        "verified",
+        "accessType",
+        "updatedAt"
+      ]
+    },
+    "StudentProfileDoc": {
+      "title": "StudentProfileDoc",
+      "description": "Student onboarding, academic context, interests, and study availability.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "college": { "type": "string", "maxLength": 160 },
+        "department": { "type": "string", "maxLength": 100 },
+        "degree": { "type": "string", "maxLength": 60 },
+        "academicYear": { "type": "string", "maxLength": 60 },
+        "semester": { "type": "string", "maxLength": 60 },
+        "cgpaOrPercentage": { "type": "string", "maxLength": 40 },
+        "relevantSubjects": { "type": "array" },
+        "technicalInterests": { "type": "array" },
+        "preferredDomains": { "type": "array" },
+        "careerObjectives": { "type": "string", "maxLength": 800 },
+        "learningPreferences": { "type": "array" },
+        "dailyStudyHours": { "type": "number" },
+        "availableDays": { "type": "array" },
+        "preferredDurationWeeks": { "type": "integer" },
+        "targetCompletionDate": { "type": "string", "maxLength": 30 },
+        "onboardingCompleted": { "type": "boolean" },
+        "onboardingStep": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "fullName",
+        "email",
+        "college",
+        "department",
+        "degree",
+        "academicYear",
+        "semester",
+        "cgpaOrPercentage",
+        "relevantSubjects",
+        "technicalInterests",
+        "preferredDomains",
+        "careerObjectives",
+        "learningPreferences",
+        "dailyStudyHours",
+        "availableDays",
+        "preferredDurationWeeks",
+        "targetCompletionDate",
+        "onboardingCompleted",
+        "onboardingStep",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentSkillDoc": {
+      "title": "StudentSkillDoc",
+      "description": "Student self-assessed skill proficiency (0 unassessed, 1-5 assessed).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "skillId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "skillName": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 60 },
+        "proficiency": { "type": "integer" },
+        "assessed": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "skillId", "skillName", "category", "proficiency", "assessed", "notes", "createdAt", "updatedAt"]
+    },
+    "StudentProjectDoc": {
+      "title": "StudentProjectDoc",
+      "description": "Academic or personal engineering project added by a student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 4, "maxLength": 600 },
+        "techStack": { "type": "array" },
+        "role": { "type": "string", "maxLength": 80 },
+        "url": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "description", "techStack", "role", "url", "createdAt"]
+    },
+    "StudentCertificationDoc": {
+      "title": "StudentCertificationDoc",
+      "description": "Coursework certification or credential added by a student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "issuer": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "issuedDate": { "type": "string", "maxLength": 30 },
+        "credentialUrl": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "issuer", "issuedDate", "credentialUrl", "createdAt"]
+    },
+    "SavedCareerDoc": {
+      "title": "SavedCareerDoc",
+      "description": "Student bookmark for a career path.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "careerId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "careerId", "createdAt"]
+    },
+    "BookmarkedResourceDoc": {
+      "title": "BookmarkedResourceDoc",
+      "description": "Student resource bookmark and completion tracking state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resourceId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookmarked": { "type": "boolean" },
+        "completed": { "type": "boolean" },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "resourceId", "bookmarked", "completed", "createdAt", "updatedAt"]
+    },
+    "StudyPlanDoc": {
+      "title": "StudyPlanDoc",
+      "description": "Personalized weekly study plan tied to a target career.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "careerId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "careerTitle": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "status": { "type": "string", "enum": ["active", "paused", "completed"] },
+        "weeklyHoursCapacity": { "type": "number" },
+        "totalWeeks": { "type": "integer" },
+        "startDate": { "type": "string", "maxLength": 30 },
+        "targetCompletionDate": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "careerId",
+        "careerTitle",
+        "title",
+        "status",
+        "weeklyHoursCapacity",
+        "totalWeeks",
+        "startDate",
+        "targetCompletionDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudyTaskDoc": {
+      "title": "StudyTaskDoc",
+      "description": "Individual scheduled learning task inside a student study plan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "skillId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "skillName": { "type": "string", "maxLength": 100 },
+        "weekNumber": { "type": "integer" },
+        "dayLabel": { "type": "string", "maxLength": 20 },
+        "estimatedHours": { "type": "number" },
+        "priority": { "type": "string", "enum": ["High", "Medium", "Low"] },
+        "resourceId": { "type": "string", "maxLength": 80 },
+        "resourceTitle": { "type": "string", "maxLength": 180 },
+        "resourceUrl": { "type": "string", "maxLength": 400 },
+        "targetDate": { "type": "string", "maxLength": 30 },
+        "completed": { "type": "boolean" },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "planId",
+        "userId",
+        "title",
+        "skillId",
+        "skillName",
+        "weekNumber",
+        "dayLabel",
+        "estimatedHours",
+        "priority",
+        "targetDate",
+        "completed",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProgressEventDoc": {
+      "title": "ProgressEventDoc",
+      "description": "Immutable student learning event log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventType": {
+          "type": "string",
+          "enum": ["task_completed", "task_reopened", "skill_updated", "resource_completed", "plan_created"]
+        },
+        "title": { "type": "string", "maxLength": 220 },
+        "skillId": { "type": "string", "maxLength": 80 },
+        "hoursLogged": { "type": "number" },
+        "proficiencyBefore": { "type": "integer" },
+        "proficiencyAfter": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "eventType", "title", "hoursLogged", "createdAt"]
+    },
+    "RecommendationSnapshotDoc": {
+      "title": "RecommendationSnapshotDoc",
+      "description": "Saved career matching snapshot for revisiting past assessments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topCareerId": { "type": "string", "maxLength": 80 },
+        "topScore": { "type": "integer" },
+        "items": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "topCareerId", "topScore", "items", "createdAt"]
+    },
+    "SkillGapAssessmentDoc": {
+      "title": "SkillGapAssessmentDoc",
+      "description": "Saved deterministic skill-gap assessment summary for a career.",
+      "type": "object",
+      "properties": {
+        "careerId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "careerTitle": { "type": "string", "maxLength": 100 },
+        "overallMatchScore": { "type": "integer" },
+        "assessedRequiredCount": { "type": "integer" },
+        "totalRequiredCount": { "type": "integer" },
+        "topGapSkillIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["careerId", "userId", "careerTitle", "overallMatchScore", "assessedRequiredCount", "totalRequiredCount", "topGapSkillIds", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User account records isolated by UID."
+    },
+    "/adminUsers/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUserRecord" },
+      "description": "Owner-controlled administrator allowlist."
+    },
+    "/skills/{skillId}": {
+      "schema": { "$ref": "#/entities/SkillCatalog" },
+      "description": "Public technical skills catalog."
+    },
+    "/careerCategories/{categoryId}": {
+      "schema": { "$ref": "#/entities/CareerCategoryDoc" },
+      "description": "Public career domain categories."
+    },
+    "/careers/{careerId}": {
+      "schema": { "$ref": "#/entities/CareerCatalog" },
+      "description": "Public engineering careers catalog."
+    },
+    "/learningResources/{resourceId}": {
+      "schema": { "$ref": "#/entities/LearningResourceDoc" },
+      "description": "Public verified learning resource library."
+    },
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/StudentProfileDoc" },
+      "description": "Student profile and onboarding preferences."
+    },
+    "/users/{userId}/studentSkills/{skillId}": {
+      "schema": { "$ref": "#/entities/StudentSkillDoc" },
+      "description": "Student skill proficiencies and unassessed flags."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/StudentProjectDoc" },
+      "description": "Student academic and personal projects."
+    },
+    "/users/{userId}/certifications/{certId}": {
+      "schema": { "$ref": "#/entities/StudentCertificationDoc" },
+      "description": "Student certifications."
+    },
+    "/users/{userId}/savedCareers/{careerId}": {
+      "schema": { "$ref": "#/entities/SavedCareerDoc" },
+      "description": "Student saved careers."
+    },
+    "/users/{userId}/bookmarkedResources/{resourceId}": {
+      "schema": { "$ref": "#/entities/BookmarkedResourceDoc" },
+      "description": "Student bookmarked and completed learning resources."
+    },
+    "/users/{userId}/studyPlans/{planId}": {
+      "schema": { "$ref": "#/entities/StudyPlanDoc" },
+      "description": "Student personalized study plans."
+    },
+    "/users/{userId}/studyTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/StudyTaskDoc" },
+      "description": "Student study tasks linked to study plans."
+    },
+    "/users/{userId}/progressEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/ProgressEventDoc" },
+      "description": "Student immutable learning progress events."
+    },
+    "/users/{userId}/careerRecommendations/{snapshotId}": {
+      "schema": { "$ref": "#/entities/RecommendationSnapshotDoc" },
+      "description": "Saved career match recommendation snapshots."
+    },
+    "/users/{userId}/skillGapAssessments/{careerId}": {
+      "schema": { "$ref": "#/entities/SkillGapAssessmentDoc" },
+      "description": "Saved deterministic skill-gap assessments."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "SkillMirror",
+  "description": "AI-Assisted Career, Skill-Gap and Personalized Study Planning Platform for Engineering Students",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
