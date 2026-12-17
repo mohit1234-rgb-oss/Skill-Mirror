@@ -26,6 +26,7 @@ import {
   deleteStudentSkillDoc,
   deleteStudyPlanDoc,
   deleteStudyTaskDoc,
+  discardAssessmentAttemptDoc,
   ensureUserAccountAndProfile,
   finalizeSubmittedAssessmentDocs,
   loadPublicCatalog,
@@ -261,6 +262,7 @@ interface AppContextValue {
     individualReport: IndividualAssessmentReport;
     fresherReport: FresherAssessmentReport | null;
   }>;
+  discardAssessmentAttempt: (attemptId: string) => Promise<void>;
   adoptFresherSkills: (input: {
     reportId: string;
     acceptedSkills: RecommendedSkillSuggestion[];
@@ -1196,6 +1198,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [assembleWorkspace, firebaseUser, publicCatalog, workspace],
   );
 
+  const discardAssessmentAttempt = useCallback(
+    async (attemptId: string) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await discardAssessmentAttemptDoc(firebaseUser.uid, attemptId);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
   const adoptFresherSkills = useCallback(
     async (input: {
       reportId: string;
@@ -1303,6 +1314,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         startTimedAssessment,
         saveAssessmentDraft,
         submitTimedAssessment,
+        discardAssessmentAttempt,
         adoptFresherSkills,
         deleteEntireAccount,
       }}

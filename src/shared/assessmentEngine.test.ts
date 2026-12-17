@@ -8,7 +8,10 @@ import {
   evaluateAssessmentResponses,
   mapPercentageToProficiency,
 } from './assessmentEngine.ts';
-import { stripQuestionKeys } from './assessmentBank.ts';
+import {
+  hasDomainQuestionBank,
+  stripQuestionKeys,
+} from './assessmentBank.ts';
 import { SEED_CAREERS, SEED_RESOURCES, SEED_SKILLS } from './seedData.ts';
 import {
   computeEvidenceForSkill,
@@ -294,3 +297,47 @@ test('assessmentEngine: consolidated skill overview separates 3 tracks and unass
   assert.equal(dockerResolved.assessed, false);
   assert.equal(dockerResolved.effectiveLevel, 0);
 });
+
+test('assessmentBank: covers all 21 core domain skills authentically and routes unbanked skills cleanly', () => {
+  const expectedDomainSkills = [
+    'c-cpp',
+    'python',
+    'java',
+    'typescript',
+    'javascript',
+    'sql',
+    'dsa',
+    'react',
+    'html-css',
+    'rest-api',
+    'node-express',
+    'docker',
+    'git',
+    'linux-cli',
+    'os-fundamentals',
+    'computer-networks',
+    'app-security',
+    'machine-learning',
+    'data-analysis',
+    'system-design',
+    'testing-qa',
+  ];
+
+  for (const id of expectedDomainSkills) {
+    assert.equal(hasDomainQuestionBank(id, null), true, `Expected domain bank for ${id}`);
+    const bank = buildDeterministicSkillQuestions(id, id, 'Programming Languages', 2, id);
+    assert.equal(bank.length, 5, `Expected 5 questions in ${id}`);
+    assert.equal(bank[4].type, 'written_rubric', `Expected written_rubric #5 in ${id}`);
+    assert.ok(!bank[0].id.startsWith('gen-'), `Expected domain-specific bank (not generic fallback) for ${id}`);
+  }
+
+  // Distinct domain banks generate distinct prompts (Java vs Python vs SQL)
+  const javaQs = buildDeterministicSkillQuestions('java', 'Java', 'Programming Languages', 2, 'java');
+  const pythonQs = buildDeterministicSkillQuestions('python', 'Python', 'Programming Languages', 2, 'python');
+  assert.notEqual(javaQs[0].prompt, pythonQs[0].prompt);
+
+  // Unbanked catalog & custom skills correctly return false so Gemini adaptive generation activates
+  assert.equal(hasDomainQuestionBank('rust', 'rust'), false);
+  assert.equal(hasDomainQuestionBank('public-speaking', null), false);
+});
+

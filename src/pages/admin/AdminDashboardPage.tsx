@@ -15,12 +15,13 @@ import {
   setAdminUserRoleDoc,
 } from '../../lib/firestoreService.ts';
 import { SEED_CAREERS, SEED_RESOURCES, SEED_SKILLS } from '../../shared/seedData.ts';
-import type {
-  CareerCategory,
-  LearningResource,
-  ResourceAccessType,
-  ResourceType,
-  SkillCategory,
+import {
+  ALL_SKILL_CATEGORIES,
+  type CareerCategory,
+  type LearningResource,
+  type ResourceAccessType,
+  type ResourceType,
+  type SkillCategory,
 } from '../../shared/types.ts';
 
 export function AdminDashboardPage() {
@@ -450,16 +451,7 @@ export function AdminDashboardPage() {
                 onChange={(e) => setSkillCategory(e.target.value as SkillCategory)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
               >
-                {[
-                  'Programming Languages',
-                  'Frameworks & Libraries',
-                  'Databases',
-                  'Developer Tools',
-                  'CS Fundamentals',
-                  'Cloud & DevOps',
-                  'Data & AI',
-                  'Security & Systems',
-                ].map((cat) => (
+                {ALL_SKILL_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}
                   </option>

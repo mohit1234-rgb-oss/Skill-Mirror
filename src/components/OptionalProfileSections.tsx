@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -96,6 +96,23 @@ export function OptionalProfileSections({
   const [saving, setSaving] = useState(false);
   const [uploadingIndex, setUploadingIndex] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const sessionUploadedIdsRef = useRef<Set<string>>(new Set());
+  const pendingDeleteIdsRef = useRef<Set<string>>(new Set());
+
+  function resetAttachmentTracking() {
+    sessionUploadedIdsRef.current.clear();
+    pendingDeleteIdsRef.current.clear();
+  }
+
+  function handleCancelEditor() {
+    if (saving || uploadingIndex !== null) return;
+    const tempUploads = Array.from(sessionUploadedIdsRef.current);
+    resetAttachmentTracking();
+    setEditorOpen(false);
+    for (const attId of tempUploads) {
+      void deleteProfileAttachment(attId).catch(() => {});
+    }
+  }
 
   const existingTemplateKeys = new Set(sections.map((s) => s.templateKey));
   const templateMeta = getTemplateMeta(templateKey);
@@ -121,6 +138,7 @@ export function OptionalProfileSections({
     setSectionDescription('');
     setVisibility('private'); // Always private by default
     setEntries([makeBlankDraftEntry(1)]);
+    resetAttachmentTracking();
     setFormError(null);
     setPickerOpen(false);
     setEditorOpen(true);
@@ -133,6 +151,7 @@ export function OptionalProfileSections({
     setSectionDescription('');
     setVisibility('private'); // Always private by default
     setEntries([makeBlankDraftEntry(1)]);
+    resetAttachmentTracking();
     setFormError(null);
     setPickerOpen(false);
     setEditorOpen(true);
@@ -161,6 +180,7 @@ export function OptionalProfileSections({
       mapped.push(makeBlankDraftEntry(mapped.length + 1));
     }
     setEntries(mapped);
+    resetAttachmentTracking();
     setFormError(null);
     setEditorOpen(true);
   }
@@ -182,8 +202,14 @@ export function OptionalProfileSections({
     try {
       const oldAttachmentId = entries[index]?.attachmentId;
       const uploaded = await uploadProfileAttachment(file);
+      sessionUploadedIdsRef.current.add(uploaded.attachmentId);
       if (oldAttachmentId) {
-        await deleteProfileAttachment(oldAttachmentId).catch(() => {});
+        if (sessionUploadedIdsRef.current.has(oldAttachmentId)) {
+          sessionUploadedIdsRef.current.delete(oldAttachmentId);
+          await deleteProfileAttachment(oldAttachmentId).catch(() => {});
+        } else {
+          pendingDeleteIdsRef.current.add(oldAttachmentId);
+        }
       }
       setEntries((prev) =>
         prev.map((item, idx) =>
@@ -223,7 +249,26 @@ export function OptionalProfileSections({
           : item,
       ),
     );
-    await deleteProfileAttachment(attachmentId).catch(() => {});
+    if (sessionUploadedIdsRef.current.has(attachmentId)) {
+      sessionUploadedIdsRef.current.delete(attachmentId);
+      await deleteProfileAttachment(attachmentId).catch(() => {});
+    } else {
+      pendingDeleteIdsRef.current.add(attachmentId);
+    }
+  }
+
+  function handleRemoveEntry(index: number) {
+    const target = entries[index];
+    if (target?.attachmentId) {
+      const attId = target.attachmentId;
+      if (sessionUploadedIdsRef.current.has(attId)) {
+        sessionUploadedIdsRef.current.delete(attId);
+        void deleteProfileAttachment(attId).catch(() => {});
+      } else {
+        pendingDeleteIdsRef.current.add(attId);
+      }
+    }
+    setEntries((prev) => prev.filter((_, i) => i !== index));
   }
 
   async function handleSaveEditor(e: React.FormEvent) {
@@ -264,6 +309,11 @@ export function OptionalProfileSections({
     setSaving(true);
     try {
       const savedId = await saveOptionalSection(payload);
+      const toDelete = Array.from(pendingDeleteIdsRef.current);
+      resetAttachmentTracking();
+      for (const attId of toDelete) {
+        void deleteProfileAttachment(attId).catch(() => {});
+      }
       setExpandedIds((prev) => ({ ...prev, [savedId]: true }));
       setEditorOpen(false);
       onSuccessNotice(
@@ -629,7 +679,7 @@ export function OptionalProfileSections({
               </div>
               <button
                 type="button"
-                onClick={() => setEditorOpen(false)}
+                onClick={handleCancelEditor}
                 aria-label="Close section editor"
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
               >
@@ -718,7 +768,7 @@ export function OptionalProfileSections({
                       {entries.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => setEntries((prev) => prev.filter((_, i) => i !== idx))}
+                          onClick={() => handleRemoveEntry(idx)}
                           className="text-xs font-semibold text-rose-700 hover:underline"
                         >
                           Remove Entry
@@ -890,7 +940,7 @@ export function OptionalProfileSections({
               <button
                 type="button"
                 disabled={saving || uploadingIndex !== null}
-                onClick={() => setEditorOpen(false)}
+                onClick={handleCancelEditor}
                 className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Cancel

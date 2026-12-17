@@ -252,6 +252,7 @@ STRICT SAFETY & ACCURACY RULES:
       model: 'gemini-4-hydrogen',
       system_instruction: systemInstruction,
       input: `Student request and verified profile context:\n${JSON.stringify(contextSnapshot, null, 2)}`,
+      generation_config: { thinking_level: 'medium' },
       store: false,
       response_format: {
         type: 'text',

@@ -68,8 +68,9 @@ export function AssistantPage() {
   const { workspace, publicCatalog } = useApp();
 
   const careers = workspace?.catalog.careers ?? publicCatalog.careers;
+  const paramCareer = searchParams.get('career');
   const defaultCareerId =
-    searchParams.get('career') ||
+    paramCareer ||
     workspace?.matches[0]?.careerId ||
     careers[0]?.id ||
     '';
@@ -83,10 +84,17 @@ export function AssistantPage() {
   const [history, setHistory] = useState<AiHistoryRow[]>([]);
 
   useEffect(() => {
+    if (paramCareer) {
+      const matched = careers.find((c) => c.id === paramCareer || c.slug === paramCareer);
+      if (matched && matched.id !== careerId) {
+        setCareerId(matched.id);
+        return;
+      }
+    }
     if ((!careerId || !careers.some((c) => c.id === careerId)) && defaultCareerId) {
       setCareerId(defaultCareerId);
     }
-  }, [careerId, careers, defaultCareerId]);
+  }, [careerId, careers, defaultCareerId, paramCareer]);
 
   useEffect(() => {
     let active = true;

@@ -119,3 +119,49 @@ test('normalizeOptionalSectionInput defaults visibility to private and supports 
   assert.equal(unsafeResult.valid, false);
   assert.match(unsafeResult.error ?? '', /http/i);
 });
+
+test('normalizeOptionalSectionInput generates unique IDs for colliding or non-ASCII custom section titles while preserving edits', () => {
+  const first = normalizeOptionalSectionInput({
+    templateKey: 'custom',
+    title: 'Portfolio',
+    entries: [{ title: 'Personal Site' }],
+  });
+  const second = normalizeOptionalSectionInput({
+    templateKey: 'custom',
+    title: 'Portfolio!!',
+    entries: [{ title: 'Design Portfolio' }],
+  });
+  const hindi = normalizeOptionalSectionInput({
+    templateKey: 'custom',
+    title: 'हिंदी पोर्टफोलियो',
+    entries: [{ title: 'Entry A' }],
+  });
+  const japanese = normalizeOptionalSectionInput({
+    templateKey: 'custom',
+    title: '日本語セクション',
+    entries: [{ title: 'Entry B' }],
+  });
+
+  assert.equal(first.valid, true);
+  assert.equal(second.valid, true);
+  assert.equal(hindi.valid, true);
+  assert.equal(japanese.valid, true);
+
+  const ids = new Set([
+    first.section!.id,
+    second.section!.id,
+    hindi.section!.id,
+    japanese.section!.id,
+  ]);
+  assert.equal(ids.size, 4, 'All newly created custom sections must have distinct IDs');
+
+  const edited = normalizeOptionalSectionInput({
+    id: first.section!.id,
+    templateKey: 'custom',
+    title: 'Updated Portfolio',
+    entries: [{ title: 'Updated Site' }],
+  });
+  assert.equal(edited.valid, true);
+  assert.equal(edited.section!.id, first.section!.id);
+});
+

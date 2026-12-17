@@ -480,10 +480,19 @@ export function normalizeOptionalSectionInput(input: {
     });
   }
 
-  const sectionId = sanitizeOptionalId(
-    input.id || (templateKey === 'custom' ? `custom-${cleanTitle}` : templateKey),
-    'sec',
-  );
+  const makeUniqueSuffix = () => {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().slice(0, 6);
+    }
+    return `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 5)}`;
+  };
+
+  const rawSectionId = input.id
+    ? input.id
+    : templateKey === 'custom'
+      ? `custom-${cleanTitle.slice(0, 48)}-${makeUniqueSuffix()}`
+      : templateKey;
+  const sectionId = sanitizeOptionalId(rawSectionId, 'sec');
 
   return {
     valid: true,

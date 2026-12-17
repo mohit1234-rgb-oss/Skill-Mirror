@@ -24,12 +24,22 @@ export function SkillGapPage() {
   } = useApp();
 
   const careers = workspace?.catalog.careers ?? publicCatalog.careers;
+  const paramCareer = searchParams.get('career');
   const defaultCareerId =
-    searchParams.get('career') ||
+    paramCareer ||
     workspace?.matches[0]?.careerId ||
     careers[0]?.id ||
     '';
   const [selectedCareerId, setSelectedCareerId] = useState(defaultCareerId);
+
+  React.useEffect(() => {
+    if (paramCareer && careers.some((c) => c.id === paramCareer || c.slug === paramCareer)) {
+      const resolved = careers.find((c) => c.id === paramCareer || c.slug === paramCareer);
+      if (resolved && resolved.id !== selectedCareerId) {
+        setSelectedCareerId(resolved.id);
+      }
+    }
+  }, [careers, paramCareer, selectedCareerId]);
   const [savingReport, setSavingReport] = useState(false);
   const [creatingPlan, setCreatingPlan] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);

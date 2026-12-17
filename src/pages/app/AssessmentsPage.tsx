@@ -62,6 +62,7 @@ export function AssessmentsPage() {
     startTimedAssessment,
     saveAssessmentDraft,
     submitTimedAssessment,
+    discardAssessmentAttempt,
     adoptFresherSkills,
   } = useApp();
 
@@ -141,6 +142,10 @@ export function AssessmentsPage() {
 
   const autoSubmitFiredRef = useRef(false);
   const draftTimerRef = useRef<number | null>(null);
+  const answersMapRef = useRef<Record<string, AssessmentDraftAnswer>>({});
+  useEffect(() => {
+    answersMapRef.current = answersMap;
+  }, [answersMap]);
 
   // Reports selection
   const skillReports = useMemo(
@@ -161,12 +166,14 @@ export function AssessmentsPage() {
     return skillReports.find((r) => r.id === selectedReportId) ?? skillReports[0];
   }, [selectedReportId, skillReports]);
 
-  // Resumable in-progress attempts from Firestore
-  const resumableAttempts = useMemo(() => {
+  // Resumable in-progress & expired-pending attempts from Firestore
+  const { resumableAttempts, expiredPendingAttempts } = useMemo(() => {
     const now = Date.now();
-    return (workspace?.assessmentAttempts ?? []).filter(
-      (a) => a.status === 'in_progress' && Date.parse(a.expiresAt) > now,
-    );
+    const inProg = (workspace?.assessmentAttempts ?? []).filter((a) => a.status === 'in_progress');
+    return {
+      resumableAttempts: inProg.filter((a) => Date.parse(a.expiresAt) > now),
+      expiredPendingAttempts: inProg.filter((a) => Date.parse(a.expiresAt) <= now),
+    };
   }, [workspace?.assessmentAttempts]);
 
   // Fresher discovery latest report & interactive adoption workbench
@@ -218,7 +225,7 @@ export function AssessmentsPage() {
     setActiveAttempt(attempt);
   }
 
-  // Countdown tick + auto-submit on expiry
+  // Countdown tick + auto-submit on expiry (never reset interval on keystrokes)
   useEffect(() => {
     if (!activeAttempt) return;
     const interval = window.setInterval(() => {
@@ -226,12 +233,12 @@ export function AssessmentsPage() {
       setRemainingSeconds(left);
       if (left <= 0 && !autoSubmitFiredRef.current && !submitting) {
         autoSubmitFiredRef.current = true;
-        void executeSubmit(activeAttempt, answersMap);
+        void executeSubmit(activeAttempt, answersMapRef.current);
       }
     }, 1000);
     return () => window.clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeAttempt, submitting, answersMap]);
+  }, [activeAttempt, submitting]);
 
   // Debounced auto-save to Firestore whenever answers change
   useEffect(() => {
@@ -809,17 +816,85 @@ export function AssessmentsPage() {
                             Time remaining: {formatCountdown(left)} · {att.answers.length} saved responses
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => hydrateRunner(att)}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-900 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-                        >
-                          <Play className="w-3.5 h-3.5" />
-                          <span>Resume Timed Attempt</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => hydrateRunner(att)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-900 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            <span>Resume Timed Attempt</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => void discardAssessmentAttempt(att.id)}
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-xs font-semibold whitespace-nowrap"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Discard</span>
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
+                </div>
+              </section>
+            )}
+
+            {expiredPendingAttempts.length > 0 && (
+              <section className="bg-slate-50 border border-slate-300 rounded-xl p-5 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <AlertTriangle className="w-4 h-4 text-amber-700" />
+                  <span>Timed-Out Attempts Pending Finalization</span>
+                </div>
+                <p className="text-xs text-slate-600">
+                  These assessment timers expired while offline. Finalize to score your saved responses or discard stale attempts.
+                </p>
+                <div className="space-y-2">
+                  {expiredPendingAttempts.map((att) => (
+                    <div
+                      key={att.id}
+                      className="p-3.5 rounded-lg bg-white border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="text-xs space-y-0.5">
+                        <p className="font-semibold text-slate-900">
+                          {att.mode === 'fresher'
+                            ? 'Fresher Foundation Discovery'
+                            : `${att.skillName} (Attempt #${att.attemptNumber})`}
+                        </p>
+                        <p className="text-slate-600 font-mono tabular-nums">
+                          Timer expired · {att.answers.length} saved responses
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => {
+                            const draftMap: Record<string, AssessmentDraftAnswer> = {};
+                            for (const a of att.answers) {
+                              draftMap[a.questionId] = a;
+                            }
+                            void executeSubmit(att, draftMap);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0f1b33] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Finalize &amp; Score Saved Answers</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void discardAssessmentAttempt(att.id)}
+                          className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Discard Attempt</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </section>
             )}
@@ -1225,7 +1300,10 @@ export function AssessmentsPage() {
                             <button
                               type="button"
                               disabled={starting}
-                              onClick={() =>
+                              onClick={() => {
+                                const matchingSkill = studentSkills.find(
+                                  (s) => s.id === row.skillDocId,
+                                );
                                 void handleStartSkillAssessment({
                                   skillDocId: row.skillDocId,
                                   skillId: row.skillId,
@@ -1233,8 +1311,10 @@ export function AssessmentsPage() {
                                   category: row.category,
                                   selfDeclaredLevel: row.selfDeclaredLevel,
                                   evidenceLevel: row.evidenceLevel,
-                                })
-                              }
+                                  mappedCatalogSkillId:
+                                    matchingSkill?.mappedCatalogSkillId ?? null,
+                                });
+                              }}
                               className="px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold"
                             >
                               {row.assessedLevel ? 'Retake' : 'Assess'}

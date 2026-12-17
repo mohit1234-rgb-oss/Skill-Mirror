@@ -15,26 +15,43 @@ export function ResourcesPage() {
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | 'Beginner' | 'Intermediate' | 'Advanced'>('All');
   const [accessFilter, setAccessFilter] = useState<'All' | ResourceAccessType>('All');
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  const [busyResourceIds, setBusyResourceIds] = useState<Record<string, boolean>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const bookmarkedSet = new Set(workspace?.bookmarkedResourceIds ?? []);
   const completedSet = new Set(workspace?.completedResourceIds ?? []);
 
   async function handleToggleBookmark(resourceId: string) {
+    if (busyResourceIds[resourceId]) return;
     setErrorMsg(null);
+    setBusyResourceIds((prev) => ({ ...prev, [resourceId]: true }));
     try {
       await toggleResourceBookmark(resourceId);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update bookmark.');
+    } finally {
+      setBusyResourceIds((prev) => {
+        const next = { ...prev };
+        delete next[resourceId];
+        return next;
+      });
     }
   }
 
   async function handleToggleCompleted(resource: (typeof catalog.resources)[number]) {
+    if (busyResourceIds[resource.id]) return;
     setErrorMsg(null);
+    setBusyResourceIds((prev) => ({ ...prev, [resource.id]: true }));
     try {
       await toggleResourceCompleted(resource);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update resource completion.');
+    } finally {
+      setBusyResourceIds((prev) => {
+        const next = { ...prev };
+        delete next[resource.id];
+        return next;
+      });
     }
   }
   const skillsMap = useMemo(
@@ -217,9 +234,10 @@ export function ResourcesPage() {
                       </div>
                       <button
                         type="button"
+                        disabled={Boolean(busyResourceIds[res.id])}
                         onClick={() => handleToggleBookmark(res.id)}
                         aria-label={bookmarked ? `Remove bookmark for ${res.title}` : `Bookmark ${res.title}`}
-                        className={`p-2 rounded-lg border shrink-0 ${
+                        className={`p-2 rounded-lg border shrink-0 disabled:opacity-50 ${
                           bookmarked
                             ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
                             : 'bg-white border-slate-200 text-slate-500 hover:text-slate-800'
@@ -249,8 +267,9 @@ export function ResourcesPage() {
                     <div className="flex items-center gap-3">
                       <button
                         type="button"
+                        disabled={Boolean(busyResourceIds[res.id])}
                         onClick={() => handleToggleCompleted(res)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
                           completed
                             ? 'bg-teal-50 border-teal-300 text-teal-800'
                             : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'

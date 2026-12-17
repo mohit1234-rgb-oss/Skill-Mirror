@@ -12,6 +12,7 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -1196,24 +1197,26 @@ export async function toggleResourceBookmarkDoc(uid: string, resourceId: string)
   const path = `users/${uid}/bookmarkedResources/${resourceId}`;
   try {
     const ref = doc(db, 'users', uid, 'bookmarkedResources', resourceId);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        userId: uid,
-        resourceId,
-        bookmarked: true,
-        completed: false,
-        completedAt: null,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      const current = snap.data();
-      await updateDoc(ref, {
-        bookmarked: !current.bookmarked,
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) {
+        tx.set(ref, {
+          userId: uid,
+          resourceId,
+          bookmarked: true,
+          completed: false,
+          completedAt: null,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const current = snap.data();
+        tx.update(ref, {
+          bookmarked: !current.bookmarked,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1226,45 +1229,45 @@ export async function toggleResourceCompletedDoc(
   const path = `users/${uid}/bookmarkedResources/${resource.id}`;
   try {
     const ref = doc(db, 'users', uid, 'bookmarkedResources', resource.id);
-    const snap = await getDoc(ref);
-    const nextCompleted = snap.exists() ? !snap.data().completed : true;
     const nowIso = new Date().toISOString();
 
-    const batch = writeBatch(db);
-    if (!snap.exists()) {
-      batch.set(ref, {
-        userId: uid,
-        resourceId: resource.id,
-        bookmarked: true,
-        completed: true,
-        completedAt: nowIso,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      batch.update(ref, {
-        completed: nextCompleted,
-        completedAt: nextCompleted ? nowIso : null,
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      const nextCompleted = snap.exists() ? !snap.data().completed : true;
 
-    if (nextCompleted) {
-      const evId = makeUuidId('ev');
-      batch.set(doc(db, 'users', uid, 'progressEvents', evId), {
-        id: evId,
-        userId: uid,
-        eventType: 'resource_completed',
-        title: `Completed ${resource.title}`.slice(0, 220),
-        skillId: resource.skillIds[0] ?? null,
-        hoursLogged: Math.min(resource.estimatedHours, 4),
-        proficiencyBefore: null,
-        proficiencyAfter: null,
-        createdAt: serverTimestamp(),
-      });
-    }
+      if (!snap.exists()) {
+        tx.set(ref, {
+          userId: uid,
+          resourceId: resource.id,
+          bookmarked: true,
+          completed: true,
+          completedAt: nowIso,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(ref, {
+          completed: nextCompleted,
+          completedAt: nextCompleted ? nowIso : null,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
-    await batch.commit();
+      if (nextCompleted) {
+        const evId = makeUuidId('ev');
+        tx.set(doc(db, 'users', uid, 'progressEvents', evId), {
+          id: evId,
+          userId: uid,
+          eventType: 'resource_completed',
+          title: `Completed ${resource.title}`.slice(0, 220),
+          skillId: resource.skillIds[0] ?? null,
+          hoursLogged: Math.min(resource.estimatedHours, 4),
+          proficiencyBefore: null,
+          proficiencyAfter: null,
+          createdAt: serverTimestamp(),
+        });
+      }
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1387,21 +1390,22 @@ export async function deleteStudyPlanDoc(uid: string, planId: string, taskIds: s
       .map((d) => d.id);
     const allTaskIds = Array.from(new Set([...taskIds, ...serverTaskIds]));
 
-    const CHUNK = 450;
+    const CHUNK = 449;
     if (allTaskIds.length === 0) {
       await deleteDoc(doc(db, 'users', uid, 'studyPlans', planId));
       return;
     }
 
+    const planRef = doc(db, 'users', uid, 'studyPlans', planId);
     for (let i = 0; i < allTaskIds.length; i += CHUNK) {
       const slice = allTaskIds.slice(i, i + CHUNK);
       const batch = writeBatch(db);
+      // Delete the parent studyPlan in the FIRST batch so !existsAfter(planRef) passes for all task chunks (even >450 tasks)
+      if (i === 0) {
+        batch.delete(planRef);
+      }
       for (const taskId of slice) {
         batch.delete(doc(db, 'users', uid, 'studyTasks', taskId));
-      }
-      const isLastChunk = i + CHUNK >= allTaskIds.length;
-      if (isLastChunk) {
-        batch.delete(doc(db, 'users', uid, 'studyPlans', planId));
       }
       await batch.commit();
     }
@@ -1913,6 +1917,19 @@ export async function updateAssessmentDraftAnswersDoc(
   }
 }
 
+export async function discardAssessmentAttemptDoc(
+  uid: string,
+  attemptId: string,
+): Promise<void> {
+  const safeAttemptId = sanitizeId(attemptId, 'att');
+  const path = `users/${uid}/skillAssessments/${safeAttemptId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'skillAssessments', safeAttemptId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function finalizeSubmittedAssessmentDocs(params: {
   uid: string;
   attemptId: string;
@@ -1937,13 +1954,17 @@ export async function finalizeSubmittedAssessmentDocs(params: {
   const path = `users/${params.uid}/assessmentReports/${safeReportId}`;
 
   try {
+    const attemptRef = doc(db, 'users', params.uid, 'skillAssessments', safeAttemptId);
+    const attemptSnap = await getDoc(attemptRef);
+    if (attemptSnap.exists() && attemptSnap.data().status !== 'in_progress') {
+      throw new Error('This assessment attempt has already been submitted or finalized.');
+    }
+
     const batch = writeBatch(db);
     const rep = params.individualReport;
 
-    // 1. Lock attempt document if it exists
-    const attemptRef = doc(db, 'users', params.uid, 'skillAssessments', safeAttemptId);
-    const attemptSnap = await getDoc(attemptRef);
-    if (attemptSnap.exists() && attemptSnap.data().status === 'in_progress') {
+    // 1. Lock attempt document if it exists and is still in_progress
+    if (attemptSnap.exists()) {
       batch.update(attemptRef, {
         status: params.attemptStatus,
         submittedAt: params.submittedAt.slice(0, 40),

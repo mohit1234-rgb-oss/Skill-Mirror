@@ -1,8 +1,11 @@
 import { GoogleGenAI } from '@google/genai';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import {
   type AssessmentQuestionWithKey,
+  hasDomainQuestionBank,
   stripQuestionKeys,
 } from '../src/shared/assessmentBank.ts';
 import {
@@ -35,8 +38,53 @@ function getAssessmentHmacSecret(): string {
   );
 }
 
-// Replay guard for submitted attemptIds in current server process
+// Bounded LRU replay guard for submitted attemptIds persisted cleanly across restarts
+const MAX_TRACKED_ATTEMPT_IDS = 10000;
+const REPLAY_STORE_PATH = path.resolve(process.cwd(), 'data', 'submitted_attempts.json');
 const completedAttemptIds = new Set<string>();
+let replayStoreLoaded = false;
+
+function ensureReplayStoreLoaded(): void {
+  if (replayStoreLoaded) return;
+  replayStoreLoaded = true;
+  try {
+    if (!fs.existsSync(REPLAY_STORE_PATH)) return;
+    const raw = fs.readFileSync(REPLAY_STORE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed.slice(-MAX_TRACKED_ATTEMPT_IDS)) {
+        if (typeof item === 'string' && item.length > 0) {
+          completedAttemptIds.add(item);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal if store is unreadable or corrupt; in-memory guard still protects current process
+  }
+}
+
+function recordSubmittedAttemptId(attemptId: string): void {
+  ensureReplayStoreLoaded();
+  if (completedAttemptIds.has(attemptId)) {
+    completedAttemptIds.delete(attemptId);
+  }
+  completedAttemptIds.add(attemptId);
+  while (completedAttemptIds.size > MAX_TRACKED_ATTEMPT_IDS) {
+    const oldest = completedAttemptIds.values().next().value;
+    if (typeof oldest !== 'string') break;
+    completedAttemptIds.delete(oldest);
+  }
+  try {
+    fs.mkdirSync(path.dirname(REPLAY_STORE_PATH), { recursive: true });
+    fs.writeFileSync(
+      REPLAY_STORE_PATH,
+      JSON.stringify(Array.from(completedAttemptIds)),
+      'utf8',
+    );
+  } catch {
+    // Non-fatal in read-only or ephemeral test environments
+  }
+}
 
 interface SignedAttemptPayload {
   attemptId: string;
@@ -138,6 +186,7 @@ RULES:
       model: 'gemini-4-hydrogen',
       system_instruction: systemInstruction,
       input: `Generate 4 high-quality assessment questions for skill "${params.skillName}" in category "${params.category}".`,
+      generation_config: { thinking_level: 'low' },
       store: false,
       response_format: {
         type: 'text',
@@ -192,7 +241,11 @@ RULES:
       maxPoints: 20,
       explanation: q.explanation,
     }));
-  } catch {
+  } catch (err) {
+    console.warn(
+      'Gemini assessment question generation fallback:',
+      err instanceof Error ? err.message : String(err),
+    );
     return null;
   } finally {
     if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
@@ -221,6 +274,7 @@ async function tryExplainReportWithGemini(
         weaknesses: report.weaknesses,
         studentBranch: profile?.department || 'Engineering',
       }),
+      generation_config: { thinking_level: 'low' },
       store: false,
     });
 
@@ -231,7 +285,11 @@ async function tryExplainReportWithGemini(
     const res = await Promise.race([reqPromise, timeoutPromise]);
     const text = res.output_text?.trim();
     return text ? text.slice(0, 1500) : null;
-  } catch {
+  } catch (err) {
+    console.warn(
+      'Gemini report explanation fallback:',
+      err instanceof Error ? err.message : String(err),
+    );
     return null;
   } finally {
     if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
@@ -290,10 +348,10 @@ export async function startAssessmentSession(
       input.mappedCatalogSkillId ?? null,
     );
 
-    // Enrich custom/adaptive skills with Gemini when API key is present, always keeping the written practical prompt #5
-    const hasSeedBank = Boolean(
-      input.mappedCatalogSkillId ||
-        ['c-cpp', 'python', 'javascript', 'sql', 'dsa', 'react', 'git'].includes(input.skillId),
+    // Enrich custom/emerging skills (without a curated 5-question domain bank) via Gemini when API key is configured
+    const hasSeedBank = hasDomainQuestionBank(
+      input.skillId,
+      input.mappedCatalogSkillId ?? null,
     );
     if (!hasSeedBank) {
       const aiQs = await tryGenerateGeminiSkillQuestions({
@@ -388,6 +446,7 @@ export async function submitAssessmentSession(
     throw err;
   }
 
+  ensureReplayStoreLoaded();
   if (completedAttemptIds.has(payload.attemptId)) {
     const err = new Error('This assessment attempt has already been submitted.');
     (err as { status?: number }).status = 409;
@@ -447,10 +506,7 @@ export async function submitAssessmentSession(
         })
       : null;
 
-  if (completedAttemptIds.size > 5000) {
-    completedAttemptIds.clear();
-  }
-  completedAttemptIds.add(payload.attemptId);
+  recordSubmittedAttemptId(payload.attemptId);
 
   return {
     attemptStatus: expiredAutoSubmitted ? 'expired' : 'submitted',
