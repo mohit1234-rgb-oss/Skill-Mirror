@@ -103,7 +103,7 @@ export function AdminDashboardPage() {
     setErrMsg(null);
     const reqList = careerRequiredIds
       .split(',')
-      .map((s) => s.trim())
+      .map((s) => s.trim().toLowerCase())
       .filter(Boolean)
       .map((sid) => ({
         skillId: sid,
@@ -111,10 +111,11 @@ export function AdminDashboardPage() {
         weight: 2 as const,
         importance: 'Core' as const,
       }));
+    const normalizedCareerId = (careerId.trim() || careerTitle.trim()).toLowerCase();
     try {
       await saveAdminCareerDoc({
-        id: careerId.trim() || careerTitle.trim(),
-        slug: careerId.trim() || careerTitle.trim(),
+        id: normalizedCareerId,
+        slug: normalizedCareerId,
         title: careerTitle.trim(),
         category: careerCategory,
         description: careerDesc.trim(),
@@ -152,13 +153,14 @@ export function AdminDashboardPage() {
     e.preventDefault();
     setErrMsg(null);
     setNotice(null);
+    const normalizedSkillId = (skillId.trim() || skillName.trim()).toLowerCase();
     try {
       await saveAdminSkillDoc({
-        id: skillId.trim() || skillName.trim(),
+        id: normalizedSkillId,
         name: skillName.trim(),
         category: skillCategory,
         description: skillDesc.trim(),
-        prerequisites: skillPrereqs.split(',').map((s) => s.trim()).filter(Boolean),
+        prerequisites: skillPrereqs.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
       });
       await Promise.all([refreshPublicCatalog(), refreshWorkspace(), loadData()]);
       setSkillId('');
@@ -175,9 +177,10 @@ export function AdminDashboardPage() {
     e.preventDefault();
     setErrMsg(null);
     setNotice(null);
+    const normalizedResId = (resId.trim() || resTitle.trim()).toLowerCase();
     try {
       await saveAdminResourceDoc({
-        id: resId.trim() || resTitle.trim(),
+        id: normalizedResId,
         title: resTitle.trim(),
         provider: resProvider.trim(),
         url: resUrl.trim(),
@@ -186,8 +189,8 @@ export function AdminDashboardPage() {
         difficulty: resDifficulty,
         accessType: resAccess,
         estimatedHours: Number.isFinite(resHours) ? Math.max(0.5, Math.min(200, resHours)) : 1,
-        skillIds: resSkills.split(',').map((s) => s.trim()).filter(Boolean),
-        careerIds: resCareers.split(',').map((s) => s.trim()).filter(Boolean),
+        skillIds: resSkills.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+        careerIds: resCareers.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
         verified: resVerified,
       });
       await Promise.all([refreshPublicCatalog(), refreshWorkspace(), loadData()]);
@@ -602,7 +605,10 @@ export function AdminDashboardPage() {
                   max={200}
                   step={0.5}
                   value={resHours}
-                  onChange={(e) => setResHours(Number(e.target.value))}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setResHours(Number.isFinite(v) ? Math.max(0.5, Math.min(200, v)) : 0.5);
+                  }}
                   className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs font-mono"
                 />
               </div>

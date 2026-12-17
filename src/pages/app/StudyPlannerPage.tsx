@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -11,12 +12,13 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Sparkles,
   Square,
   Trash2,
 } from 'lucide-react';
 import { AppShell } from '../../components/AppShell.tsx';
 import { useApp } from '../../context/AppContext.tsx';
-import type { StudyTask } from '../../shared/types.ts';
+import { ROADMAP_PHASES, type CoachRevisionSuggestion, type RoadmapPhase, type StudyTask } from '../../shared/types.ts';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -30,7 +32,11 @@ export function StudyPlannerPage() {
     addStudyTask,
     updateStudyTask,
     deleteStudyTask,
+    requestCoachAnalysis,
+    applyCoachRevision,
   } = useApp();
+  const [searchParams] = useSearchParams();
+  const paramCareer = searchParams.get('career');
 
   const plans = workspace?.studyPlans ?? [];
   const careers = workspace?.catalog.careers ?? publicCatalog.careers;
@@ -44,9 +50,11 @@ export function StudyPlannerPage() {
     null;
 
   // Generator controls
+  const userToggledGenRef = useRef(false);
+  const syncedDefaultsRef = useRef(false);
   const [showGenerator, setShowGenerator] = useState(plans.length === 0);
   const [genCareerId, setGenCareerId] = useState(
-    workspace?.matches[0]?.careerId ?? careers[0]?.id ?? 'backend-developer',
+    paramCareer ?? workspace?.confirmedCareer?.id ?? workspace?.matches[0]?.careerId ?? careers[0]?.id ?? 'backend-developer',
   );
   const [genDailyHours, setGenDailyHours] = useState(workspace?.profile?.dailyStudyHours ?? 2);
   const [genDays, setGenDays] = useState<string[]>(
@@ -57,10 +65,17 @@ export function StudyPlannerPage() {
   const [movingTask, setMovingTask] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [selectedPhaseFilter, setSelectedPhaseFilter] = useState<'ALL' | RoadmapPhase>('ALL');
+
+  // Personal Learning Coach state
+  const [coachSuggestion, setCoachSuggestion] = useState<CoachRevisionSuggestion | null>(null);
+  const [analyzingCoach, setAnalyzingCoach] = useState(false);
+  const [applyingCoach, setApplyingCoach] = useState(false);
 
   // Add Task Form
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newTaskSkillId, setNewTaskSkillId] = useState(catalogSkills[0]?.id ?? '');
+  const [newTaskPhase, setNewTaskPhase] = useState<RoadmapPhase>('Core Technical Skills');
   const [newTaskWeek, setNewTaskWeek] = useState(1);
   const [newTaskHours, setNewTaskHours] = useState(2);
   const [newTaskPriority, setNewTaskPriority] = useState<StudyTask['priority']>('Medium');
@@ -73,29 +88,69 @@ export function StudyPlannerPage() {
   }, [catalogSkills, newTaskSkillId]);
 
   useEffect(() => {
-    if ((!genCareerId || !careers.some((c) => c.id === genCareerId)) && careers.length > 0) {
-      setGenCareerId(workspace?.matches[0]?.careerId ?? careers[0].id);
+    if (paramCareer && careers.some((c) => c.id === paramCareer || c.slug === paramCareer)) {
+      const matched = careers.find((c) => c.id === paramCareer || c.slug === paramCareer);
+      if (matched) setGenCareerId(matched.id);
+      return;
     }
-  }, [careers, genCareerId, workspace?.matches]);
+    if ((!genCareerId || !careers.some((c) => c.id === genCareerId)) && careers.length > 0) {
+      setGenCareerId(workspace?.confirmedCareer?.id ?? workspace?.matches[0]?.careerId ?? careers[0].id);
+    }
+  }, [careers, genCareerId, paramCareer, workspace?.confirmedCareer?.id, workspace?.matches]);
+
+  useEffect(() => {
+    if (!workspace) return;
+    if (!userToggledGenRef.current) {
+      setShowGenerator(workspace.studyPlans.length === 0);
+    }
+    if (!syncedDefaultsRef.current && workspace.profile) {
+      syncedDefaultsRef.current = true;
+      setGenDailyHours(workspace.profile.dailyStudyHours);
+      setGenDays(
+        workspace.profile.availableDays.length > 0
+          ? workspace.profile.availableDays
+          : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+      );
+      setGenWeeks(workspace.profile.preferredDurationWeeks);
+    }
+  }, [workspace]);
 
   // Edit Task Modal
   const [editingTask, setEditingTask] = useState<StudyTask | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editPriority, setEditPriority] = useState<StudyTask['priority']>('Medium');
+  const [editPhase, setEditPhase] = useState<RoadmapPhase>('Core Technical Skills');
   const [editWeek, setEditWeek] = useState(1);
   const [editHours, setEditHours] = useState(1);
   const [editDate, setEditDate] = useState('');
+
+  const phaseCounts = useMemo(() => {
+    const counts = new Map<RoadmapPhase, { total: number; done: number }>();
+    for (const ph of ROADMAP_PHASES) counts.set(ph, { total: 0, done: 0 });
+    if (!activePlan) return counts;
+    for (const t of activePlan.tasks) {
+      const ph: RoadmapPhase = t.phase && ROADMAP_PHASES.includes(t.phase) ? t.phase : 'Core Technical Skills';
+      const entry = counts.get(ph) ?? { total: 0, done: 0 };
+      entry.total += 1;
+      if (t.completed) entry.done += 1;
+      counts.set(ph, entry);
+    }
+    return counts;
+  }, [activePlan]);
 
   const tasksByWeek = useMemo(() => {
     if (!activePlan) return [];
     const map = new Map<number, StudyTask[]>();
     for (const task of activePlan.tasks) {
+      const resolvedPhase: RoadmapPhase =
+        task.phase && ROADMAP_PHASES.includes(task.phase) ? task.phase : 'Core Technical Skills';
+      if (selectedPhaseFilter !== 'ALL' && resolvedPhase !== selectedPhaseFilter) continue;
       const list = map.get(task.weekNumber) ?? [];
       list.push(task);
       map.set(task.weekNumber, list);
     }
     return Array.from(map.entries()).sort(([a], [b]) => a - b);
-  }, [activePlan]);
+  }, [activePlan, selectedPhaseFilter]);
 
   async function handleGenerate(e: React.FormEvent) {
     e.preventDefault();
@@ -134,6 +189,7 @@ export function StudyPlannerPage() {
         title: newTaskTitle.trim(),
         skillId: skillObj?.id ?? 'general',
         skillName: skillObj?.name ?? 'General Study',
+        phase: newTaskPhase,
         weekNumber: Number.isFinite(newTaskWeek) ? Math.max(1, Math.min(52, Math.round(newTaskWeek))) : 1,
         dayLabel: genDays[0] ?? 'Mon',
         estimatedHours: Number.isFinite(newTaskHours) ? Math.max(0.5, Math.min(12, newTaskHours)) : 1,
@@ -152,6 +208,7 @@ export function StudyPlannerPage() {
     setEditingTask(task);
     setEditTitle(task.title);
     setEditPriority(task.priority);
+    setEditPhase(task.phase && ROADMAP_PHASES.includes(task.phase) ? task.phase : 'Core Technical Skills');
     setEditWeek(task.weekNumber);
     setEditHours(task.estimatedHours);
     setEditDate(task.targetDate);
@@ -169,6 +226,7 @@ export function StudyPlannerPage() {
       await updateStudyTask(editingTask, {
         title: editTitle.trim(),
         priority: editPriority,
+        phase: editPhase,
         weekNumber: Number.isFinite(editWeek) ? Math.max(1, Math.min(52, Math.round(editWeek))) : 1,
         estimatedHours: Number.isFinite(editHours) ? Math.max(0.5, Math.min(12, editHours)) : 1,
         targetDate: editDate,
@@ -177,6 +235,36 @@ export function StudyPlannerPage() {
       setNotice('Study task updated.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save study task.');
+    }
+  }
+
+  async function handleAnalyzeCoach() {
+    if (!activePlan) return;
+    setAnalyzingCoach(true);
+    setErrorMsg(null);
+    try {
+      const suggestion = await requestCoachAnalysis(activePlan.id);
+      setCoachSuggestion(suggestion);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to run Personal Learning Coach.');
+    } finally {
+      setAnalyzingCoach(false);
+    }
+  }
+
+  async function handleApproveCoach() {
+    if (!activePlan || !coachSuggestion) return;
+    setApplyingCoach(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      await applyCoachRevision(activePlan.id, coachSuggestion);
+      setCoachSuggestion(null);
+      setNotice('Personal Learning Coach revision approved and applied to your roadmap.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to apply coach revision.');
+    } finally {
+      setApplyingCoach(false);
     }
   }
 
@@ -246,7 +334,10 @@ export function StudyPlannerPage() {
       actions={
         <button
           type="button"
-          onClick={() => setShowGenerator((prev) => !prev)}
+          onClick={() => {
+            userToggledGenRef.current = true;
+            setShowGenerator((prev) => !prev);
+          }}
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
         >
           <RefreshCw className="w-3.5 h-3.5" />
@@ -320,12 +411,12 @@ export function StudyPlannerPage() {
                 </label>
                 <input
                   type="number"
-                  min={2}
-                  max={16}
+                  min={1}
+                  max={52}
                   value={genWeeks}
                   onChange={(e) => {
                     const v = Number(e.target.value);
-                    setGenWeeks(Number.isFinite(v) ? Math.max(1, Math.min(52, v)) : 2);
+                    setGenWeeks(Number.isFinite(v) ? Math.max(1, Math.min(52, Math.round(v))) : 1);
                   }}
                   className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
                 />
@@ -377,6 +468,29 @@ export function StudyPlannerPage() {
               </button>
             </div>
           </form>
+        )}
+
+        {/* Empty State when no plans exist and generator is collapsed */}
+        {plans.length === 0 && !showGenerator && (
+          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              No Study Plans Created Yet
+            </h2>
+            <p className="text-sm text-slate-600 max-w-lg mx-auto">
+              Generate a capacity-aware weekly roadmap based on your target career skill gaps and study schedule.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                userToggledGenRef.current = true;
+                setShowGenerator(true);
+              }}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold"
+            >
+              <CalendarCheck className="w-4 h-4" />
+              <span>Build Your Study Plan</span>
+            </button>
+          </div>
         )}
 
         {/* Saved Plans Selector */}
@@ -457,13 +571,134 @@ export function StudyPlannerPage() {
               </div>
             )}
 
+            {/* 7-Phase Roadmap Filter & Personal Learning Coach */}
+            <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    7-Phase Career Roadmap &amp; Personal Learning Coach
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Filter tasks across all seven readiness stages or run an adaptive review. Proposed plan revisions strictly require your confirmation before modifying tasks.
+                  </p>
+                </div>
+                {!isCompletedPlan && (
+                  <button
+                    type="button"
+                    disabled={analyzingCoach}
+                    onClick={handleAnalyzeCoach}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{analyzingCoach ? 'Analyzing Pace...' : 'Analyze with Learning Coach'}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedPhaseFilter('ALL')}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap ${
+                    selectedPhaseFilter === 'ALL'
+                      ? 'bg-[#0f1b33] text-white border-[#0f1b33]'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  All Phases ({activePlan.tasks.length})
+                </button>
+                {ROADMAP_PHASES.map((phase) => {
+                  const stats = phaseCounts.get(phase) ?? { total: 0, done: 0 };
+                  const active = selectedPhaseFilter === phase;
+                  return (
+                    <button
+                      key={phase}
+                      type="button"
+                      onClick={() => setSelectedPhaseFilter(phase)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap tabular-nums ${
+                        active
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {phase} ({stats.done}/{stats.total})
+                    </button>
+                  );
+                })}
+              </div>
+
+              {coachSuggestion && (
+                <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-wider text-indigo-900">
+                        Coach Analysis · Pacing: {coachSuggestion.pacingStatus.replace('_', ' ')}
+                      </p>
+                      <p className="text-sm font-medium text-slate-900 mt-0.5">
+                        {coachSuggestion.analysisSummary}
+                      </p>
+                    </div>
+                    <div className="text-xs font-mono text-indigo-900 tabular-nums shrink-0">
+                      Adherence {coachSuggestion.adherenceScore}% · Overdue {coachSuggestion.overdueCount}
+                    </div>
+                  </div>
+
+                  {coachSuggestion.recommendations.length > 0 && (
+                    <ul className="text-xs text-slate-700 list-disc pl-4 space-y-1">
+                      {coachSuggestion.recommendations.map((rec) => (
+                        <li key={rec}>{rec}</li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {coachSuggestion.proposedChanges.length > 0 && (
+                    <div className="bg-white border border-indigo-100 rounded-lg p-3 space-y-2">
+                      <p className="text-xs font-bold text-slate-900">
+                        Proposed Roadmap Adjustments ({coachSuggestion.proposedChanges.length})
+                      </p>
+                      <div className="divide-y divide-slate-100">
+                        {coachSuggestion.proposedChanges.map((ch, idx) => (
+                          <div key={`${ch.title}-${idx}`} className="py-2 text-xs">
+                            <p className="font-semibold text-slate-900">
+                              [{ch.action.toUpperCase()}] {ch.title} · Week {ch.weekNumber} · {ch.priority}
+                            </p>
+                            <p className="text-slate-600">{ch.reason}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setCoachSuggestion(null)}
+                      className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700"
+                    >
+                      Dismiss Proposal
+                    </button>
+                    {coachSuggestion.proposedChanges.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={applyingCoach}
+                        onClick={handleApproveCoach}
+                        className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-semibold"
+                      >
+                        {applyingCoach ? 'Applying...' : 'Approve & Apply Revision'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+
             {/* Add Custom Task */}
             {!isCompletedPlan && (
               <form
                 onSubmit={handleAddTask}
                 className="bg-white border border-slate-200 rounded-xl p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
               >
-                <div className="md:col-span-4 space-y-1">
+                <div className="md:col-span-3 space-y-1">
                   <label className="block text-xs font-semibold text-slate-700">Add Custom Task</label>
                   <input
                     type="text"
@@ -489,6 +724,20 @@ export function StudyPlannerPage() {
                     ))}
                   </select>
                 </div>
+                <div className="md:col-span-2 space-y-1">
+                  <label className="block text-xs font-semibold text-slate-700">Phase</label>
+                  <select
+                    value={newTaskPhase}
+                    onChange={(e) => setNewTaskPhase(e.target.value as RoadmapPhase)}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+                  >
+                    {ROADMAP_PHASES.map((ph) => (
+                      <option key={ph} value={ph}>
+                        {ph}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div className="md:col-span-1 space-y-1">
                   <label className="block text-xs font-semibold text-slate-700">Week</label>
                   <input
@@ -498,7 +747,7 @@ export function StudyPlannerPage() {
                     value={newTaskWeek}
                     onChange={(e) => {
                       const v = Number(e.target.value);
-                      setNewTaskWeek(Number.isFinite(v) ? Math.max(1, Math.min(52, v)) : 1);
+                      setNewTaskWeek(Number.isFinite(v) ? Math.max(1, Math.min(52, Math.round(v))) : 1);
                     }}
                     className="w-full px-2.5 py-2 rounded-lg border border-slate-300 text-xs font-mono"
                   />
@@ -527,13 +776,13 @@ export function StudyPlannerPage() {
                     className="w-full px-2.5 py-2 rounded-lg border border-slate-300 text-xs"
                   />
                 </div>
-                <div className="md:col-span-2">
+                <div className="md:col-span-1">
                   <button
                     type="submit"
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#0f1b33] hover:bg-[#172747] text-white text-xs font-semibold"
+                    className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg bg-[#0f1b33] hover:bg-[#172747] text-white text-xs font-semibold"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Add Task</span>
+                    <span>Add</span>
                   </button>
                 </div>
               </form>
@@ -590,6 +839,8 @@ export function StudyPlannerPage() {
                               </p>
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
                                 <span>{task.skillName}</span>
+                                <span>·</span>
+                                <span>{task.phase ?? 'Core Technical Skills'}</span>
                                 <span>·</span>
                                 <span>{task.dayLabel}</span>
                                 <span>·</span>
@@ -695,7 +946,7 @@ export function StudyPlannerPage() {
                       value={editWeek}
                       onChange={(e) => {
                         const v = Number(e.target.value);
-                        setEditWeek(Number.isFinite(v) ? Math.max(1, Math.min(52, v)) : 1);
+                        setEditWeek(Number.isFinite(v) ? Math.max(1, Math.min(52, Math.round(v))) : 1);
                       }}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono"
                     />
@@ -738,6 +989,20 @@ export function StudyPlannerPage() {
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
                     />
                   </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-slate-700">Roadmap Phase</label>
+                  <select
+                    value={editPhase}
+                    onChange={(e) => setEditPhase(e.target.value as RoadmapPhase)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                  >
+                    {ROADMAP_PHASES.map((ph) => (
+                      <option key={ph} value={ph}>
+                        {ph}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
               <div className="flex items-center justify-end gap-2 pt-2">

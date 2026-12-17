@@ -159,6 +159,7 @@ export function ProfileSkillsPage() {
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletePassword, setDeletePassword] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteModalErr, setDeleteModalErr] = useState<string | null>(null);
 
   const catalogSkills = workspace?.catalog.skills ?? [];
 
@@ -609,17 +610,17 @@ export function ProfileSkillsPage() {
   async function handlePermanentAccountDelete(e: React.FormEvent) {
     e.preventDefault();
     if (deleteConfirmText.trim() !== 'DELETE') {
-      setErrMsg('Please type DELETE in uppercase to confirm permanent account deletion.');
+      setDeleteModalErr('Please type DELETE in uppercase to confirm permanent account deletion.');
       return;
     }
-    setErrMsg(null);
+    setDeleteModalErr(null);
     setDeletingAccount(true);
     try {
       await deleteEntireAccount(hasPasswordProvider ? deletePassword : undefined);
       setDeleteModalOpen(false);
       navigate('/', { replace: true });
     } catch (err) {
-      setErrMsg(formatMfaError(err));
+      setDeleteModalErr(formatMfaError(err));
     } finally {
       setDeletingAccount(false);
     }
@@ -1436,7 +1437,7 @@ export function ProfileSkillsPage() {
                     value={preferredDurationWeeks}
                     onChange={(e) => {
                       const v = Number(e.target.value);
-                      setPreferredDurationWeeks(Number.isFinite(v) ? Math.max(1, Math.min(52, v)) : 1);
+                      setPreferredDurationWeeks(Number.isFinite(v) ? Math.max(1, Math.min(52, Math.round(v))) : 1);
                     }}
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
                   />
@@ -1977,7 +1978,7 @@ export function ProfileSkillsPage() {
                     setDeleteModalOpen(true);
                     setDeleteConfirmText('');
                     setDeletePassword('');
-                    setErrMsg(null);
+                    setDeleteModalErr(null);
                   }}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
                 >
@@ -2051,9 +2052,9 @@ export function ProfileSkillsPage() {
                 />
               </div>
 
-              {errMsg && (
+              {deleteModalErr && (
                 <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
-                  {errMsg}
+                  {deleteModalErr}
                 </div>
               )}
 
@@ -2061,7 +2062,10 @@ export function ProfileSkillsPage() {
                 <button
                   type="button"
                   disabled={deletingAccount}
-                  onClick={() => setDeleteModalOpen(false)}
+                  onClick={() => {
+                    setDeleteModalOpen(false);
+                    setDeleteModalErr(null);
+                  }}
                   className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
                 >
                   Cancel

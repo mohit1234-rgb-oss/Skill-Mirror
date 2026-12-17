@@ -37,14 +37,27 @@ import type {
   AuthUser,
   Career,
   CareerCategory,
+  CareerChangeRecord,
+  CareerPreferences,
   FresherAssessmentReport,
   IndividualAssessmentReport,
+  JobApplication,
+  JobApplicationStatus,
   LearningResource,
+  MockInterviewQuestion,
+  MockInterviewResponse,
+  MockInterviewRubricItem,
+  MockInterviewSession,
   OptionalProfileSection,
   OptionalProfileTemplateKey,
   OptionalSectionEntry,
   ProficiencyLevel,
   ProgressEvent,
+  ProjectBlueprint,
+  ProjectDifficulty,
+  ProjectMilestone,
+  ResumeExperienceEntry,
+  RoadmapPhase,
   SectionVisibility,
   SelfDeclaredTag,
   SkillAssessmentAttempt,
@@ -52,10 +65,12 @@ import type {
   StudentCertification,
   StudentProfile,
   StudentProject,
+  StudentResume,
   StudentSkill,
   StudyPlan,
   StudyTask,
 } from '../shared/types.ts';
+import { ROADMAP_PHASES } from '../shared/types.ts';
 import type { GeneratedStudyPlanDraft } from '../shared/studyPlanner.ts';
 import { OperationType, db, handleFirestoreError } from './firebase.ts';
 
@@ -354,6 +369,11 @@ export interface RawWorkspaceData {
   assessmentReports: IndividualAssessmentReport[];
   fresherAssessments: FresherAssessmentReport[];
   optionalSections: OptionalProfileSection[];
+  careerPreferences: CareerPreferences | null;
+  projectBlueprints: ProjectBlueprint[];
+  jobApplications: JobApplication[];
+  resumes: StudentResume[];
+  mockInterviews: MockInterviewSession[];
 }
 
 export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceData> {
@@ -373,6 +393,11 @@ export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceDa
       reportsSnap,
       fresherSnap,
       optionalSnap,
+      prefsSnap,
+      blueprintsSnap,
+      jobsSnap,
+      resumesSnap,
+      interviewsSnap,
     ] = await Promise.all([
       getDoc(doc(db, 'users', uid, 'profiles', 'main')),
       getDocs(query(collection(db, 'users', uid, 'studentSkills'), where('userId', '==', uid), limit(100))),
@@ -388,6 +413,11 @@ export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceDa
       getDocs(query(collection(db, 'users', uid, 'assessmentReports'), where('userId', '==', uid), orderBy('createdAt', 'desc'), limit(50))),
       getDocs(query(collection(db, 'users', uid, 'fresherAssessments'), where('userId', '==', uid), orderBy('createdAt', 'desc'), limit(15))),
       getDocs(query(collection(db, 'users', uid, 'optionalSections'), where('userId', '==', uid), limit(40))),
+      getDoc(doc(db, 'users', uid, 'careerPreferences', 'main')),
+      getDocs(query(collection(db, 'users', uid, 'projectBlueprints'), where('userId', '==', uid), limit(30))),
+      getDocs(query(collection(db, 'users', uid, 'jobApplications'), where('userId', '==', uid), limit(80))),
+      getDocs(query(collection(db, 'users', uid, 'resumes'), where('userId', '==', uid), limit(20))),
+      getDocs(query(collection(db, 'users', uid, 'mockInterviews'), where('userId', '==', uid), orderBy('createdAt', 'desc'), limit(30))),
     ]);
 
     const profile: StudentProfile | null = profileSnap.exists()
@@ -504,12 +534,16 @@ export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceDa
 
     const allTasks: StudyTask[] = tasksSnap.docs.map((d) => {
       const data = d.data();
+      const rawPhase = typeof data.phase === 'string' && (ROADMAP_PHASES as string[]).includes(data.phase)
+        ? (data.phase as RoadmapPhase)
+        : undefined;
       return {
         id: String(data.id ?? d.id),
         planId: String(data.planId ?? ''),
         title: String(data.title ?? ''),
         skillId: String(data.skillId ?? ''),
         skillName: String(data.skillName ?? ''),
+        ...(rawPhase ? { phase: rawPhase } : {}),
         weekNumber: Number(data.weekNumber ?? 1),
         dayLabel: String(data.dayLabel ?? 'Mon'),
         estimatedHours: Number(data.estimatedHours ?? 1),
@@ -696,6 +730,145 @@ export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceDa
       })
       .sort((a, b) => a.title.localeCompare(b.title));
 
+    const careerPreferences: CareerPreferences | null = prefsSnap.exists()
+      ? (() => {
+          const d = prefsSnap.data();
+          const historyRaw = Array.isArray(d.careerChangeHistory) ? d.careerChangeHistory : [];
+          const careerChangeHistory: CareerChangeRecord[] = historyRaw.map((h: Record<string, unknown>) => ({
+            careerId: String(h.careerId ?? ''),
+            careerTitle: String(h.careerTitle ?? ''),
+            confirmedAt: String(h.confirmedAt ?? ''),
+          }));
+          return {
+            id: String(d.id ?? prefsSnap.id),
+            userId: String(d.userId ?? uid),
+            selectedCareerId: String(d.selectedCareerId ?? ''),
+            selectedCareerTitle: String(d.selectedCareerTitle ?? ''),
+            confirmedAt: String(d.confirmedAt ?? ''),
+            shortlistedCareerIds: Array.isArray(d.shortlistedCareerIds) ? d.shortlistedCareerIds.map(String) : [],
+            careerChangeHistory,
+            portfolioTagline: String(d.portfolioTagline ?? ''),
+            portfolioPublicVisible: Boolean(d.portfolioPublicVisible),
+            createdAt: toIsoString(d.createdAt),
+            updatedAt: toIsoString(d.updatedAt),
+          };
+        })()
+      : null;
+
+    const projectBlueprints: ProjectBlueprint[] = blueprintsSnap.docs
+      .map((d) => {
+        const data = d.data();
+        const milestonesRaw = Array.isArray(data.milestones) ? data.milestones : [];
+        const milestones: ProjectMilestone[] = milestonesRaw.map((m: Record<string, unknown>, idx: number) => ({
+          id: String(m.id ?? `m-${idx + 1}`),
+          title: String(m.title ?? ''),
+          deliverable: String(m.deliverable ?? ''),
+          completed: Boolean(m.completed),
+        }));
+        return {
+          id: String(data.id ?? d.id),
+          userId: String(data.userId ?? uid),
+          careerId: String(data.careerId ?? ''),
+          careerTitle: String(data.careerTitle ?? ''),
+          title: String(data.title ?? ''),
+          problemStatement: String(data.problemStatement ?? ''),
+          targetSkills: Array.isArray(data.targetSkills) ? data.targetSkills.map(String) : [],
+          recommendedStack: Array.isArray(data.recommendedStack) ? data.recommendedStack.map(String) : [],
+          milestones,
+          expectedOutcomes: Array.isArray(data.expectedOutcomes) ? data.expectedOutcomes.map(String) : [],
+          difficulty: (data.difficulty as ProjectDifficulty) ?? 'Intermediate',
+          status: (data.status as ProjectBlueprint['status']) ?? 'planned',
+          linkedProjectId: data.linkedProjectId ? String(data.linkedProjectId) : null,
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        };
+      })
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+    const jobApplications: JobApplication[] = jobsSnap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id ?? d.id),
+          userId: String(data.userId ?? uid),
+          externalJobId: String(data.externalJobId ?? ''),
+          employer: String(data.employer ?? ''),
+          roleTitle: String(data.roleTitle ?? ''),
+          location: String(data.location ?? ''),
+          jobType: String(data.jobType ?? ''),
+          applyUrl: String(data.applyUrl ?? ''),
+          sourceName: String(data.sourceName ?? ''),
+          careerId: String(data.careerId ?? ''),
+          status: (data.status as JobApplicationStatus) ?? 'Saved',
+          deadline: String(data.deadline ?? ''),
+          lastVerifiedAt: String(data.lastVerifiedAt ?? ''),
+          notes: String(data.notes ?? ''),
+          appliedAt: String(data.appliedAt ?? ''),
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        };
+      })
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+    const resumes: StudentResume[] = resumesSnap.docs
+      .map((d) => {
+        const data = d.data();
+        const expRaw = Array.isArray(data.experienceEntries) ? data.experienceEntries : [];
+        const experienceEntries: ResumeExperienceEntry[] = expRaw.map((e: Record<string, unknown>, idx: number) => ({
+          id: String(e.id ?? `exp-${idx + 1}`),
+          title: String(e.title ?? ''),
+          organization: String(e.organization ?? ''),
+          period: String(e.period ?? ''),
+          bullets: Array.isArray(e.bullets) ? e.bullets.map(String) : [],
+        }));
+        return {
+          id: String(data.id ?? d.id),
+          userId: String(data.userId ?? uid),
+          title: String(data.title ?? ''),
+          targetCareerId: String(data.targetCareerId ?? ''),
+          headline: String(data.headline ?? ''),
+          summary: String(data.summary ?? ''),
+          skillsList: Array.isArray(data.skillsList) ? data.skillsList.map(String) : [],
+          projectIds: Array.isArray(data.projectIds) ? data.projectIds.map(String) : [],
+          certIds: Array.isArray(data.certIds) ? data.certIds.map(String) : [],
+          includedOptionalSectionIds: Array.isArray(data.includedOptionalSectionIds)
+            ? data.includedOptionalSectionIds.map(String)
+            : [],
+          experienceEntries,
+          educationSummary: String(data.educationSummary ?? ''),
+          customNotes: String(data.customNotes ?? ''),
+          coverLetterDraft: String(data.coverLetterDraft ?? ''),
+          lastTargetJd: String(data.lastTargetJd ?? ''),
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        };
+      })
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+    const mockInterviews: MockInterviewSession[] = interviewsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id ?? d.id),
+        userId: String(data.userId ?? uid),
+        careerId: String(data.careerId ?? ''),
+        careerTitle: String(data.careerTitle ?? ''),
+        focusSkills: Array.isArray(data.focusSkills) ? data.focusSkills.map(String) : [],
+        targetJdExcerpt: String(data.targetJdExcerpt ?? ''),
+        status: data.status === 'completed' ? 'completed' : 'in_progress',
+        questions: (Array.isArray(data.questions) ? data.questions : []) as MockInterviewQuestion[],
+        responses: (Array.isArray(data.responses) ? data.responses : []) as MockInterviewResponse[],
+        overallScore:
+          data.overallScore === null || data.overallScore === undefined ? null : Number(data.overallScore),
+        rubricBreakdown: (Array.isArray(data.rubricBreakdown) ? data.rubricBreakdown : []) as MockInterviewRubricItem[],
+        strengths: Array.isArray(data.strengths) ? data.strengths.map(String) : [],
+        improvements: Array.isArray(data.improvements) ? data.improvements.map(String) : [],
+        drillPlan: Array.isArray(data.drillPlan) ? data.drillPlan.map(String) : [],
+        generationSource: data.generationSource === 'gemini-assisted' ? 'gemini-assisted' : 'deterministic',
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    });
+
     return {
       profile,
       skills,
@@ -711,6 +884,11 @@ export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceDa
       assessmentReports,
       fresherAssessments,
       optionalSections,
+      careerPreferences,
+      projectBlueprints,
+      jobApplications,
+      resumes,
+      mockInterviews,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}`);
@@ -1320,6 +1498,11 @@ export async function createGeneratedStudyPlanDoc(
           ? t.resourceUrl.trim().slice(0, 400)
           : null;
 
+      const validPhase =
+        t.phase && (ROADMAP_PHASES as string[]).includes(t.phase)
+          ? t.phase
+          : undefined;
+
       batch.set(doc(db, 'users', uid, 'studyTasks', taskId), {
         id: taskId,
         planId,
@@ -1327,6 +1510,7 @@ export async function createGeneratedStudyPlanDoc(
         title: t.title.trim().slice(0, 200) || 'Study session',
         skillId: sanitizeId(t.skillId, 'skill'),
         skillName: t.skillName.trim().slice(0, 100) || 'Technical Skill',
+        ...(validPhase ? { phase: validPhase } : {}),
         weekNumber: safeWeek,
         dayLabel: t.dayLabel.trim().slice(0, 20) || 'Mon',
         estimatedHours: safeHours,
@@ -1421,6 +1605,7 @@ export async function addStudyTaskDoc(
     title: string;
     skillId: string;
     skillName: string;
+    phase?: RoadmapPhase;
     weekNumber: number;
     dayLabel: string;
     estimatedHours: number;
@@ -1443,6 +1628,10 @@ export async function addStudyTaskDoc(
   const safeSort = Number.isFinite(input.sortOrder)
     ? Math.max(1, Math.min(1000, Math.round(input.sortOrder)))
     : 1;
+  const validPhase =
+    input.phase && (ROADMAP_PHASES as string[]).includes(input.phase)
+      ? input.phase
+      : undefined;
   const taskId = makeUuidId('task');
   const path = `users/${uid}/studyTasks/${taskId}`;
   try {
@@ -1453,6 +1642,7 @@ export async function addStudyTaskDoc(
       title: cleanTitle.slice(0, 200),
       skillId: sanitizeId(input.skillId || 'general', 'skill'),
       skillName: input.skillName.trim().slice(0, 100) || 'General Study',
+      ...(validPhase ? { phase: validPhase } : {}),
       weekNumber: safeWeek,
       dayLabel: input.dayLabel.trim().slice(0, 20) || 'Mon',
       estimatedHours: safeHours,
@@ -1478,7 +1668,7 @@ export async function addStudyTaskDoc(
 export async function updateStudyTaskDoc(
   uid: string,
   task: StudyTask,
-  patch: Partial<Pick<StudyTask, 'completed' | 'title' | 'priority' | 'targetDate' | 'estimatedHours' | 'weekNumber' | 'sortOrder'>>,
+  patch: Partial<Pick<StudyTask, 'completed' | 'title' | 'priority' | 'targetDate' | 'estimatedHours' | 'weekNumber' | 'phase' | 'sortOrder'>>,
 ): Promise<void> {
   const cleanTitle = (patch.title ?? task.title).trim();
   if (cleanTitle.length < 2) {
@@ -1501,6 +1691,11 @@ export async function updateStudyTaskDoc(
     const nextCompleted = patch.completed !== undefined ? patch.completed : task.completed;
     const nowIso = new Date().toISOString();
     const nextCompletedAt = nextCompleted ? task.completedAt ?? nowIso : null;
+    const nextPhase = patch.phase ?? task.phase;
+    const validPhase =
+      nextPhase && (ROADMAP_PHASES as string[]).includes(nextPhase)
+        ? nextPhase
+        : undefined;
 
     batch.update(taskRef, {
       completed: nextCompleted,
@@ -1510,6 +1705,7 @@ export async function updateStudyTaskDoc(
       targetDate: (patch.targetDate ?? task.targetDate).slice(0, 30),
       estimatedHours: safeHours,
       weekNumber: safeWeek,
+      ...(validPhase ? { phase: validPhase } : {}),
       sortOrder: safeSort,
       updatedAt: serverTimestamp(),
     });
@@ -2134,6 +2330,413 @@ export async function updateFresherAdoptionDoc(
   }
 }
 
+// -----------------------------------------------------------------------------
+// Personalized Career Confirmation, Blueprints, Jobs, Resume & Mock Interviews
+// -----------------------------------------------------------------------------
+
+export async function logUserProgressEventDoc(
+  uid: string,
+  event: {
+    eventType: ProgressEvent['eventType'];
+    title: string;
+    skillId?: string | null;
+    hoursLogged?: number;
+  },
+): Promise<void> {
+  const evId = makeUuidId('ev');
+  const path = `users/${uid}/progressEvents/${evId}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'progressEvents', evId), {
+      id: evId,
+      userId: uid,
+      eventType: event.eventType,
+      title: event.title.trim().slice(0, 220) || 'Milestone recorded',
+      skillId: event.skillId ? sanitizeId(event.skillId, 'skill') : null,
+      hoursLogged: Math.max(0, Math.min(24, Number(event.hoursLogged ?? 0))),
+      proficiencyBefore: null,
+      proficiencyAfter: null,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function saveCareerPreferencesDoc(
+  uid: string,
+  input: {
+    selectedCareerId: string;
+    selectedCareerTitle: string;
+    confirmedAt: string;
+    shortlistedCareerIds: string[];
+    careerChangeHistory: CareerChangeRecord[];
+    portfolioTagline: string;
+    portfolioPublicVisible: boolean;
+  },
+  logCareerEvent = false,
+): Promise<void> {
+  const path = `users/${uid}/careerPreferences/main`;
+  try {
+    const ref = doc(db, 'users', uid, 'careerPreferences', 'main');
+    const existing = await getDoc(ref);
+    const sanitizedHistory = input.careerChangeHistory.slice(0, 25).map((h) => ({
+      careerId: sanitizeId(h.careerId, 'career'),
+      careerTitle: h.careerTitle.trim().slice(0, 120),
+      confirmedAt: h.confirmedAt.slice(0, 40),
+    }));
+    const payload = {
+      selectedCareerId: input.selectedCareerId ? sanitizeId(input.selectedCareerId, 'career') : '',
+      selectedCareerTitle: input.selectedCareerTitle.trim().slice(0, 120),
+      confirmedAt: input.confirmedAt.slice(0, 40),
+      shortlistedCareerIds: Array.from(
+        new Set(input.shortlistedCareerIds.filter(Boolean).map((id) => sanitizeId(id, 'career'))),
+      ).slice(0, 10),
+      careerChangeHistory: sanitizedHistory,
+      portfolioTagline: input.portfolioTagline.trim().slice(0, 240),
+      portfolioPublicVisible: Boolean(input.portfolioPublicVisible),
+      updatedAt: serverTimestamp(),
+    };
+
+    const batch = writeBatch(db);
+    if (!existing.exists()) {
+      batch.set(ref, {
+        id: 'main',
+        userId: uid,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(ref, payload);
+    }
+
+    if (logCareerEvent && payload.selectedCareerTitle) {
+      const evId = makeUuidId('ev');
+      batch.set(doc(db, 'users', uid, 'progressEvents', evId), {
+        id: evId,
+        userId: uid,
+        eventType: 'career_confirmed',
+        title: `Confirmed Target Career: ${payload.selectedCareerTitle}`.slice(0, 220),
+        skillId: null,
+        hoursLogged: 0,
+        proficiencyBefore: null,
+        proficiencyAfter: null,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function createProjectBlueprintDoc(
+  uid: string,
+  blueprint: Omit<ProjectBlueprint, 'userId' | 'createdAt' | 'updatedAt'>,
+): Promise<string> {
+  const id = blueprint.id ? sanitizeId(blueprint.id, 'bp') : makeUuidId('bp');
+  const path = `users/${uid}/projectBlueprints/${id}`;
+  try {
+    const safeMilestones = blueprint.milestones.slice(0, 12).map((m, idx) => ({
+      id: m.id || `m-${idx + 1}`,
+      title: m.title.trim().slice(0, 140),
+      deliverable: m.deliverable.trim().slice(0, 300),
+      completed: Boolean(m.completed),
+    }));
+    await setDoc(doc(db, 'users', uid, 'projectBlueprints', id), {
+      id,
+      userId: uid,
+      careerId: sanitizeId(blueprint.careerId, 'career'),
+      careerTitle: blueprint.careerTitle.trim().slice(0, 120) || 'Target Career',
+      title: blueprint.title.trim().slice(0, 140) || 'Portfolio Project Blueprint',
+      problemStatement: blueprint.problemStatement.trim().slice(0, 800),
+      targetSkills: blueprint.targetSkills.slice(0, 15).map((s) => s.trim().slice(0, 60)).filter(Boolean),
+      recommendedStack: blueprint.recommendedStack.slice(0, 20).map((s) => s.trim().slice(0, 60)).filter(Boolean),
+      milestones: safeMilestones.length > 0 ? safeMilestones : [{ id: 'm-1', title: 'Initial Architecture', deliverable: 'Design repository & schema', completed: false }],
+      expectedOutcomes: blueprint.expectedOutcomes.slice(0, 10).map((s) => s.trim().slice(0, 200)).filter(Boolean),
+      difficulty: blueprint.difficulty,
+      status: blueprint.status,
+      linkedProjectId: blueprint.linkedProjectId ? sanitizeId(blueprint.linkedProjectId, 'proj') : null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateProjectBlueprintDoc(
+  uid: string,
+  blueprint: ProjectBlueprint,
+): Promise<void> {
+  const safeId = sanitizeId(blueprint.id, 'bp');
+  const path = `users/${uid}/projectBlueprints/${safeId}`;
+  try {
+    const safeMilestones = blueprint.milestones.slice(0, 12).map((m, idx) => ({
+      id: m.id || `m-${idx + 1}`,
+      title: m.title.trim().slice(0, 140),
+      deliverable: m.deliverable.trim().slice(0, 300),
+      completed: Boolean(m.completed),
+    }));
+    await updateDoc(doc(db, 'users', uid, 'projectBlueprints', safeId), {
+      careerTitle: blueprint.careerTitle.trim().slice(0, 120) || 'Target Career',
+      title: blueprint.title.trim().slice(0, 140) || 'Portfolio Project Blueprint',
+      problemStatement: blueprint.problemStatement.trim().slice(0, 800),
+      targetSkills: blueprint.targetSkills.slice(0, 15).map((s) => s.trim().slice(0, 60)).filter(Boolean),
+      recommendedStack: blueprint.recommendedStack.slice(0, 20).map((s) => s.trim().slice(0, 60)).filter(Boolean),
+      milestones: safeMilestones,
+      expectedOutcomes: blueprint.expectedOutcomes.slice(0, 10).map((s) => s.trim().slice(0, 200)).filter(Boolean),
+      difficulty: blueprint.difficulty,
+      status: blueprint.status,
+      linkedProjectId: blueprint.linkedProjectId ? sanitizeId(blueprint.linkedProjectId, 'proj') : null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteProjectBlueprintDoc(uid: string, blueprintId: string): Promise<void> {
+  const safeId = sanitizeId(blueprintId, 'bp');
+  const path = `users/${uid}/projectBlueprints/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'projectBlueprints', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createJobApplicationDoc(
+  uid: string,
+  input: Omit<JobApplication, 'id' | 'userId' | 'createdAt' | 'updatedAt'>,
+): Promise<string> {
+  const id = makeUuidId('job');
+  const path = `users/${uid}/jobApplications/${id}`;
+  try {
+    const safeUrl = normalizeOptionalHttpUrl(input.applyUrl, 'Apply URL');
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'users', uid, 'jobApplications', id), {
+      id,
+      userId: uid,
+      externalJobId: input.externalJobId.trim().slice(0, 120),
+      employer: input.employer.trim().slice(0, 140) || 'Hiring Organization',
+      roleTitle: input.roleTitle.trim().slice(0, 160) || 'Engineering Role',
+      location: input.location.trim().slice(0, 120),
+      jobType: input.jobType.trim().slice(0, 60),
+      applyUrl: safeUrl,
+      sourceName: input.sourceName.trim().slice(0, 80),
+      careerId: input.careerId ? sanitizeId(input.careerId, 'career') : '',
+      status: input.status,
+      deadline: input.deadline.trim().slice(0, 40),
+      lastVerifiedAt: input.lastVerifiedAt.trim().slice(0, 40),
+      notes: input.notes.trim().slice(0, 600),
+      appliedAt: input.appliedAt.trim().slice(0, 40),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const evId = makeUuidId('ev');
+    batch.set(doc(db, 'users', uid, 'progressEvents', evId), {
+      id: evId,
+      userId: uid,
+      eventType: 'job_tracked',
+      title: `Tracked role: ${input.roleTitle} at ${input.employer}`.slice(0, 220),
+      skillId: null,
+      hoursLogged: 0,
+      proficiencyBefore: null,
+      proficiencyAfter: null,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateJobApplicationDoc(
+  uid: string,
+  appId: string,
+  patch: Partial<Pick<JobApplication, 'status' | 'deadline' | 'lastVerifiedAt' | 'notes' | 'appliedAt'>>,
+  current: JobApplication,
+): Promise<void> {
+  const safeId = sanitizeId(appId, 'job');
+  const path = `users/${uid}/jobApplications/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'jobApplications', safeId), {
+      status: patch.status ?? current.status,
+      deadline: (patch.deadline ?? current.deadline).trim().slice(0, 40),
+      lastVerifiedAt: (patch.lastVerifiedAt ?? current.lastVerifiedAt).trim().slice(0, 40),
+      notes: (patch.notes ?? current.notes).trim().slice(0, 600),
+      appliedAt: (patch.appliedAt ?? current.appliedAt).trim().slice(0, 40),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteJobApplicationDoc(uid: string, appId: string): Promise<void> {
+  const safeId = sanitizeId(appId, 'job');
+  const path = `users/${uid}/jobApplications/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'jobApplications', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveStudentResumeDoc(
+  uid: string,
+  input: Omit<StudentResume, 'userId' | 'createdAt' | 'updatedAt'>,
+): Promise<string> {
+  const id = input.id ? sanitizeId(input.id, 'res') : makeUuidId('res');
+  const path = `users/${uid}/resumes/${id}`;
+  try {
+    const ref = doc(db, 'users', uid, 'resumes', id);
+    const existing = await getDoc(ref);
+    const payload = {
+      title: input.title.trim().slice(0, 140) || 'Primary Engineering Resume',
+      targetCareerId: input.targetCareerId ? sanitizeId(input.targetCareerId, 'career') : '',
+      headline: input.headline.trim().slice(0, 180),
+      summary: input.summary.trim().slice(0, 1200),
+      skillsList: input.skillsList.slice(0, 40).map((s) => s.trim().slice(0, 80)).filter(Boolean),
+      projectIds: input.projectIds.slice(0, 20).map((s) => sanitizeId(s, 'proj')),
+      certIds: input.certIds.slice(0, 20).map((s) => sanitizeId(s, 'cert')),
+      includedOptionalSectionIds: input.includedOptionalSectionIds
+        .slice(0, 20)
+        .map((s) => sanitizeId(s, 'sec')),
+      experienceEntries: input.experienceEntries.slice(0, 20).map((e, idx) => ({
+        id: e.id || `exp-${idx + 1}`,
+        title: e.title.trim().slice(0, 140),
+        organization: e.organization.trim().slice(0, 140),
+        period: e.period.trim().slice(0, 60),
+        bullets: e.bullets.slice(0, 8).map((b) => b.trim().slice(0, 260)).filter(Boolean),
+      })),
+      educationSummary: input.educationSummary.trim().slice(0, 400),
+      customNotes: input.customNotes.trim().slice(0, 800),
+      coverLetterDraft: input.coverLetterDraft.trim().slice(0, 4000),
+      lastTargetJd: input.lastTargetJd.trim().slice(0, 4000),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (!existing.exists()) {
+      await setDoc(ref, {
+        id,
+        userId: uid,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, payload);
+    }
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function createMockInterviewSessionDoc(
+  uid: string,
+  input: {
+    id?: string;
+    careerId: string;
+    careerTitle: string;
+    focusSkills: string[];
+    targetJdExcerpt: string;
+    questions: MockInterviewQuestion[];
+    generationSource: MockInterviewSession['generationSource'];
+  },
+): Promise<string> {
+  const id = input.id ? sanitizeId(input.id, 'intv') : makeUuidId('intv');
+  const path = `users/${uid}/mockInterviews/${id}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'mockInterviews', id), {
+      id,
+      userId: uid,
+      careerId: input.careerId ? sanitizeId(input.careerId, 'career') : '',
+      careerTitle: input.careerTitle.trim().slice(0, 120) || 'Engineering Role',
+      focusSkills: input.focusSkills.slice(0, 15).map((s) => s.trim().slice(0, 80)).filter(Boolean),
+      targetJdExcerpt: input.targetJdExcerpt.trim().slice(0, 1200),
+      status: 'in_progress',
+      questions: input.questions.slice(0, 10),
+      responses: [],
+      overallScore: null,
+      rubricBreakdown: [],
+      strengths: [],
+      improvements: [],
+      drillPlan: [],
+      generationSource: input.generationSource,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function finalizeMockInterviewSessionDoc(
+  uid: string,
+  sessionId: string,
+  careerTitle: string,
+  evaluation: {
+    responses: MockInterviewResponse[];
+    overallScore: number;
+    rubricBreakdown: MockInterviewRubricItem[];
+    strengths: string[];
+    improvements: string[];
+    drillPlan: string[];
+  },
+): Promise<void> {
+  const safeId = sanitizeId(sessionId, 'intv');
+  const path = `users/${uid}/mockInterviews/${safeId}`;
+  try {
+    const batch = writeBatch(db);
+    const ref = doc(db, 'users', uid, 'mockInterviews', safeId);
+    const safeScore = Math.max(0, Math.min(100, Math.round(evaluation.overallScore)));
+    batch.update(ref, {
+      status: 'completed',
+      responses: evaluation.responses.slice(0, 10),
+      overallScore: safeScore,
+      rubricBreakdown: evaluation.rubricBreakdown.slice(0, 10),
+      strengths: evaluation.strengths.slice(0, 10).map((s) => s.slice(0, 240)),
+      improvements: evaluation.improvements.slice(0, 10).map((s) => s.slice(0, 240)),
+      drillPlan: evaluation.drillPlan.slice(0, 10).map((s) => s.slice(0, 240)),
+      updatedAt: serverTimestamp(),
+    });
+
+    const evId = makeUuidId('ev');
+    batch.set(doc(db, 'users', uid, 'progressEvents', evId), {
+      id: evId,
+      userId: uid,
+      eventType: 'interview_completed',
+      title: `Completed Mock Interview for ${careerTitle} (${safeScore}%)`.slice(0, 220),
+      skillId: null,
+      hoursLogged: 0.5,
+      proficiencyBefore: null,
+      proficiencyAfter: null,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMockInterviewSessionDoc(uid: string, sessionId: string): Promise<void> {
+  const safeId = sanitizeId(sessionId, 'intv');
+  const path = `users/${uid}/mockInterviews/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'mockInterviews', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function deleteAllUserFirestoreData(uid: string): Promise<void> {
   const path = `users/${uid}`;
   try {
@@ -2165,6 +2768,11 @@ export async function deleteAllUserFirestoreData(uid: string): Promise<void> {
       'assessmentReports',
       'fresherAssessments',
       'optionalSections',
+      'careerPreferences',
+      'projectBlueprints',
+      'jobApplications',
+      'resumes',
+      'mockInterviews',
     ] as const;
 
     const snaps = await Promise.all(

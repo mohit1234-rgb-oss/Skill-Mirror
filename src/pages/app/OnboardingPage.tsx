@@ -804,12 +804,12 @@ export function OnboardingPage() {
                   </label>
                   <input
                     type="number"
-                    min={2}
-                    max={24}
+                    min={1}
+                    max={52}
                     value={preferredDurationWeeks}
                     onChange={(e) => {
                       const val = Number(e.target.value);
-                      setPreferredDurationWeeks(Number.isFinite(val) ? Math.max(1, Math.min(52, val)) : 1);
+                      setPreferredDurationWeeks(Number.isFinite(val) ? Math.max(1, Math.min(52, Math.round(val))) : 1);
                     }}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
                   />

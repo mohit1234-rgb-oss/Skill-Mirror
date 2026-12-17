@@ -1,6 +1,12 @@
 import { desc, eq } from 'drizzle-orm';
 import { db } from './index.ts';
-import { aiGuidanceLogs, careerMatchSnapshots, users } from './schema.ts';
+import {
+  aiGuidanceLogs,
+  careerMatchSnapshots,
+  industryIntelCache,
+  jobListingsCache,
+  users,
+} from './schema.ts';
 
 export async function syncSqlUser(input: {
   uid: string;
@@ -110,6 +116,127 @@ export async function recordSqlMatchSnapshot(input: {
   } catch (error) {
     console.error('Failed to save match snapshot in SQL:', error);
     throw new Error('Unable to save match snapshot.', { cause: error });
+  }
+}
+
+export async function getCachedIndustryIntel(careerId: string, maxAgeHours = 24) {
+  try {
+    const rows = await db
+      .select()
+      .from(industryIntelCache)
+      .where(eq(industryIntelCache.careerId, careerId))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+    const ageMs = Date.now() - new Date(row.fetchedAt).getTime();
+    if (ageMs > maxAgeHours * 60 * 60 * 1000) {
+      return { stale: true, row };
+    }
+    return { stale: false, row };
+  } catch (error) {
+    console.warn('Industry cache read skipped:', error);
+    return null;
+  }
+}
+
+export async function upsertIndustryIntelCache(input: {
+  careerId: string;
+  careerTitle: string;
+  locationScope: string;
+  reportJson: string;
+  sourceMode: string;
+}) {
+  try {
+    const now = new Date();
+    const [saved] = await db
+      .insert(industryIntelCache)
+      .values({
+        careerId: input.careerId,
+        careerTitle: input.careerTitle,
+        locationScope: input.locationScope,
+        reportJson: input.reportJson,
+        sourceMode: input.sourceMode,
+        fetchedAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: industryIntelCache.careerId,
+        set: {
+          careerTitle: input.careerTitle,
+          locationScope: input.locationScope,
+          reportJson: input.reportJson,
+          sourceMode: input.sourceMode,
+          fetchedAt: now,
+          updatedAt: now,
+        },
+      })
+      .returning();
+    return saved;
+  } catch (error) {
+    console.warn('Industry cache write skipped:', error);
+    return null;
+  }
+}
+
+export async function listCachedJobListings(limitCount = 40) {
+  try {
+    return await db
+      .select()
+      .from(jobListingsCache)
+      .where(eq(jobListingsCache.isExpired, 0))
+      .orderBy(desc(jobListingsCache.updatedAt))
+      .limit(limitCount);
+  } catch (error) {
+    console.warn('Job listings cache read skipped:', error);
+    return [];
+  }
+}
+
+export async function upsertJobListingsCache(
+  items: Array<{
+    id: string;
+    sourceName: string;
+    employer: string;
+    roleTitle: string;
+    location: string;
+    jobType: string;
+    applyUrl: string;
+    postedAt: string;
+    expiresAt: string;
+    isExpired: number;
+    lastVerifiedAt: string;
+    rawJson: string;
+  }>,
+) {
+  try {
+    const now = new Date();
+    for (const item of items.slice(0, 60)) {
+      await db
+        .insert(jobListingsCache)
+        .values({
+          ...item,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: jobListingsCache.id,
+          set: {
+            sourceName: item.sourceName,
+            employer: item.employer,
+            roleTitle: item.roleTitle,
+            location: item.location,
+            jobType: item.jobType,
+            applyUrl: item.applyUrl,
+            postedAt: item.postedAt,
+            expiresAt: item.expiresAt,
+            isExpired: item.isExpired,
+            lastVerifiedAt: item.lastVerifiedAt,
+            rawJson: item.rawJson,
+            updatedAt: now,
+          },
+        });
+    }
+  } catch (error) {
+    console.warn('Job listings cache write skipped:', error);
   }
 }
 

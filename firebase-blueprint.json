@@ -350,6 +350,18 @@
         "skillId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "skillName": { "type": "string", "maxLength": 100 },
         "weekNumber": { "type": "integer" },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "Foundations",
+            "Core Technical Skills",
+            "Practical Projects",
+            "Portfolio",
+            "ATS Resume",
+            "Mock Interviews",
+            "Job Preparation"
+          ]
+        },
         "dayLabel": { "type": "string", "maxLength": 20 },
         "estimatedHours": { "type": "number" },
         "priority": { "type": "string", "enum": ["High", "Medium", "Low"] },
@@ -397,7 +409,12 @@
             "resource_completed",
             "plan_created",
             "assessment_completed",
-            "fresher_completed"
+            "fresher_completed",
+            "career_confirmed",
+            "blueprint_completed",
+            "job_tracked",
+            "interview_completed",
+            "coach_applied"
           ]
         },
         "title": { "type": "string", "maxLength": 220 },
@@ -567,6 +584,204 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "templateKey", "title", "description", "visibility", "isCustom", "entries", "createdAt", "updatedAt"]
+    },
+    "CareerPreferencesDoc": {
+      "title": "CareerPreferencesDoc",
+      "description": "Student confirmed target career, shortlisted careers for comparison, and portfolio showcase preferences.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "selectedCareerId": { "type": "string", "maxLength": 80 },
+        "selectedCareerTitle": { "type": "string", "maxLength": 120 },
+        "confirmedAt": { "type": "string", "maxLength": 40 },
+        "shortlistedCareerIds": { "type": "array" },
+        "careerChangeHistory": { "type": "array" },
+        "portfolioTagline": { "type": "string", "maxLength": 240 },
+        "portfolioPublicVisible": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "selectedCareerId",
+        "selectedCareerTitle",
+        "confirmedAt",
+        "shortlistedCareerIds",
+        "careerChangeHistory",
+        "portfolioTagline",
+        "portfolioPublicVisible",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectBlueprintDoc": {
+      "title": "ProjectBlueprintDoc",
+      "description": "Career-aligned practical project blueprint with milestone tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "careerId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "careerTitle": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "problemStatement": { "type": "string", "minLength": 5, "maxLength": 800 },
+        "targetSkills": { "type": "array" },
+        "recommendedStack": { "type": "array" },
+        "milestones": { "type": "array" },
+        "expectedOutcomes": { "type": "array" },
+        "difficulty": { "type": "string", "enum": ["Foundational", "Intermediate", "Portfolio-Grade"] },
+        "status": { "type": "string", "enum": ["planned", "in_progress", "completed"] },
+        "linkedProjectId": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "careerId",
+        "careerTitle",
+        "title",
+        "problemStatement",
+        "targetSkills",
+        "recommendedStack",
+        "milestones",
+        "expectedOutcomes",
+        "difficulty",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JobApplicationDoc": {
+      "title": "JobApplicationDoc",
+      "description": "Student tracked internship or job application entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "externalJobId": { "type": "string", "maxLength": 120 },
+        "employer": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "roleTitle": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "location": { "type": "string", "maxLength": 120 },
+        "jobType": { "type": "string", "maxLength": 60 },
+        "applyUrl": { "type": "string", "maxLength": 400 },
+        "sourceName": { "type": "string", "maxLength": 80 },
+        "careerId": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["Saved", "Applied", "Assessment", "Interview", "Offer", "Rejected"] },
+        "deadline": { "type": "string", "maxLength": 40 },
+        "lastVerifiedAt": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "appliedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "externalJobId",
+        "employer",
+        "roleTitle",
+        "location",
+        "jobType",
+        "applyUrl",
+        "sourceName",
+        "careerId",
+        "status",
+        "deadline",
+        "lastVerifiedAt",
+        "notes",
+        "appliedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentResumeDoc": {
+      "title": "StudentResumeDoc",
+      "description": "Student editable ATS-friendly resume and tailored cover letter draft.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "targetCareerId": { "type": "string", "maxLength": 80 },
+        "headline": { "type": "string", "maxLength": 180 },
+        "summary": { "type": "string", "maxLength": 1200 },
+        "skillsList": { "type": "array" },
+        "projectIds": { "type": "array" },
+        "certIds": { "type": "array" },
+        "includedOptionalSectionIds": { "type": "array" },
+        "experienceEntries": { "type": "array" },
+        "educationSummary": { "type": "string", "maxLength": 400 },
+        "customNotes": { "type": "string", "maxLength": 800 },
+        "coverLetterDraft": { "type": "string", "maxLength": 4000 },
+        "lastTargetJd": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "title",
+        "targetCareerId",
+        "headline",
+        "summary",
+        "skillsList",
+        "projectIds",
+        "certIds",
+        "includedOptionalSectionIds",
+        "experienceEntries",
+        "educationSummary",
+        "customNotes",
+        "coverLetterDraft",
+        "lastTargetJd",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MockInterviewDoc": {
+      "title": "MockInterviewDoc",
+      "description": "Adaptive mock interview session and rubric evaluation report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "careerId": { "type": "string", "maxLength": 80 },
+        "careerTitle": { "type": "string", "maxLength": 120 },
+        "focusSkills": { "type": "array" },
+        "targetJdExcerpt": { "type": "string", "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["in_progress", "completed"] },
+        "questions": { "type": "array" },
+        "responses": { "type": "array" },
+        "overallScore": { "type": "integer" },
+        "rubricBreakdown": { "type": "array" },
+        "strengths": { "type": "array" },
+        "improvements": { "type": "array" },
+        "drillPlan": { "type": "array" },
+        "generationSource": { "type": "string", "enum": ["deterministic", "gemini-assisted"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "careerId",
+        "careerTitle",
+        "focusSkills",
+        "targetJdExcerpt",
+        "status",
+        "questions",
+        "responses",
+        "overallScore",
+        "rubricBreakdown",
+        "strengths",
+        "improvements",
+        "drillPlan",
+        "generationSource",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -653,6 +868,27 @@
     "/users/{userId}/optionalSections/{sectionId}": {
       "schema": { "$ref": "#/entities/OptionalProfileSectionDoc" },
       "description": "Optional and custom profile sections created voluntarily by the student."
+    },
+    "/users/{userId}/careerPreferences/{prefId}": {
+      "schema": { "$ref": "#/entities/CareerPreferencesDoc" },
+      "description": "Student confirmed target career, comparison shortlist, and portfolio settings."
+    },
+    "/users/{userId}/projectBlueprints/{blueprintId}": {
+      "schema": { "$ref": "#/entities/ProjectBlueprintDoc" },
+      "description": "Guided career-aligned project blueprints with milestone progress."
+    },
+    "/users/{userId}/jobApplications/{appId}": {
+      "schema": { "$ref": "#/entities/JobApplicationDoc" },
+      "description": "Tracked job and internship applications and pipeline status."
+    },
+    "/users/{userId}/resumes/{resumeId}": {
+      "schema": { "$ref": "#/entities/StudentResumeDoc" },
+      "description": "Editable ATS-friendly resumes and tailored cover letters."
+    },
+    "/users/{userId}/mockInterviews/{interviewId}": {
+      "schema": { "$ref": "#/entities/MockInterviewDoc" },
+      "description": "Adaptive mock interview sessions and rubric evaluations."
     }
   }
 }
+

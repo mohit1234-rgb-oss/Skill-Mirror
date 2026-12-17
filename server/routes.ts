@@ -10,9 +10,13 @@ import {
 import { analyzeSkillGaps } from '../src/shared/skillGap.ts';
 import { rankCareersForStudent } from '../src/shared/matching.ts';
 import { SEED_CAREERS, SEED_RESOURCES, SEED_SKILLS } from '../src/shared/seedData.ts';
+import { analyzeStudyPlanProgressForCoach } from '../src/shared/studyPlanner.ts';
 import type {
   Career,
+  IndividualAssessmentReport,
   LearningResource,
+  MockInterviewQuestion,
+  MockInterviewResponse,
   SkillCatalogItem,
   StudentCertification,
   StudentProfile,
@@ -28,6 +32,9 @@ import {
   readUserProfileAttachment,
   saveUserProfileAttachment,
 } from './attachmentService.ts';
+import { fetchLiveIndustryIntelligence } from './industryService.ts';
+import { evaluateAdaptiveMockInterview, startAdaptiveMockInterview } from './interviewService.ts';
+import { fetchLiveJobsAndInternships } from './jobsService.ts';
 import { requireFirebaseAuth, type FirebaseAuthRequest } from './middleware/auth.ts';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'anjalisinhabanka1@gmail.com';
@@ -198,6 +205,17 @@ const studyTaskContextSchema = z.object({
   title: z.string().max(200),
   skillId: z.string().max(80),
   skillName: z.string().max(100),
+  phase: z
+    .enum([
+      'Foundations',
+      'Core Technical Skills',
+      'Practical Projects',
+      'Portfolio',
+      'ATS Resume',
+      'Mock Interviews',
+      'Job Preparation',
+    ])
+    .optional(),
   weekNumber: z.number().int().min(1).max(52),
   dayLabel: z.string().max(20),
   estimatedHours: z.number().min(0.5).max(12),
@@ -245,6 +263,12 @@ const aiAssistSchema = z.object({
       careers: z.array(careerContextSchema).max(40).optional(),
       skillsCatalog: z.array(skillCatalogContextSchema).max(80).optional(),
       resources: z.array(resourceContextSchema).max(100).optional(),
+      confirmedCareerTitle: z.string().max(120).nullable().optional(),
+      industryRadarSummary: z.string().max(600).nullable().optional(),
+      recentReportsSummary: z.string().max(600).nullable().optional(),
+      blueprintsCount: z.number().int().min(0).max(50).optional(),
+      jobApplicationsSummary: z.string().max(400).nullable().optional(),
+      mockInterviewSummary: z.string().max(400).nullable().optional(),
     })
     .optional(),
 });
@@ -265,6 +289,32 @@ const snapshotSqlSchema = z.object({
     .max(10),
 });
 
+const priorReportSummarySchema = z.object({
+  id: z.string().max(80),
+  userId: z.string().max(128).optional().default(''),
+  attemptId: z.string().max(80).optional().default(''),
+  mode: z.enum(['skill', 'fresher']),
+  skillId: z.string().max(80),
+  skillName: z.string().max(100),
+  category: z.string().max(60).optional().default(''),
+  attemptNumber: z.number().int().min(1).max(500).optional().default(1),
+  completedAt: z.string().max(40),
+  percentage: z.number().int().min(0).max(100),
+  topicBreakdown: z
+    .array(
+      z.object({
+        topic: z.string().max(120),
+        earnedPoints: z.number().min(0).max(200),
+        maxPoints: z.number().min(0).max(200),
+        percentage: z.number().min(0).max(100),
+        status: z.enum(['Strong', 'Developing', 'Gap']),
+      }),
+    )
+    .max(15)
+    .optional()
+    .default([]),
+});
+
 const startAssessmentSchema = z.object({
   mode: z.enum(['skill', 'fresher']),
   skillDocId: z.string().max(80).nullable().optional(),
@@ -276,6 +326,8 @@ const startAssessmentSchema = z.object({
   evidenceLevel: proficiencyUnion.nullable().optional().default(null),
   mappedCatalogSkillId: z.string().max(80).nullable().optional().default(null),
   profile: studentProfileContextSchema.optional(),
+  previousReports: z.array(priorReportSummarySchema).max(30).optional().default([]),
+  confirmedCareerTitle: z.string().max(120).nullable().optional(),
 });
 
 const submitAssessmentSchema = z.object({
@@ -301,6 +353,66 @@ const uploadAttachmentSchema = z.object({
   dataBase64: z.string().min(4).max(3_200_000),
 });
 
+const industryIntelSchema = z.object({
+  careerId: z.string().trim().min(1).max(80),
+  careerTitle: z.string().trim().min(2).max(120),
+  careerCategory: z.string().trim().min(2).max(80).optional().default('Software Engineering'),
+  technologies: z.array(z.string().max(80)).max(25).optional().default([]),
+  locationScope: z.string().trim().max(80).optional().default('Global / India Tech Hiring'),
+  forceRefresh: z.boolean().optional().default(false),
+});
+
+const liveJobsQuerySchema = z.object({
+  query: z.string().max(80).optional().default(''),
+  jobTypeFilter: z.enum(['all', 'internship', 'full-time', 'remote']).optional().default('all'),
+  skills: z.array(studentSkillContextSchema).max(60).optional().default([]),
+  skillsCatalog: z.array(skillCatalogContextSchema).max(80).optional(),
+  targetCareerTitle: z.string().max(120).nullable().optional(),
+});
+
+const coachAnalyzeSchema = z.object({
+  activePlan: studyPlanContextSchema,
+  reports: z.array(priorReportSummarySchema).max(40).optional().default([]),
+  profile: studentProfileContextSchema.optional(),
+  todayIso: z.string().max(20).optional(),
+});
+
+const startMockInterviewSchema = z.object({
+  careerId: z.string().trim().min(1).max(80),
+  careerTitle: z.string().trim().min(2).max(120),
+  focusSkills: z.array(z.string().max(80)).max(15).optional().default([]),
+  weakSkills: z.array(z.string().max(80)).max(10).optional().default([]),
+  targetJdExcerpt: z.string().max(1200).optional().default(''),
+  projects: z.array(studentProjectContextSchema).max(10).optional().default([]),
+  profile: studentProfileContextSchema.optional(),
+});
+
+const evaluateMockInterviewSchema = z.object({
+  careerTitle: z.string().trim().min(2).max(120),
+  questions: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(40),
+        type: z.enum(['technical', 'behavioral', 'scenario', 'system_design']),
+        topic: z.string().max(120),
+        skillFocus: z.string().max(80),
+        difficulty: z.enum(['Foundational', 'Intermediate', 'Advanced']),
+        prompt: z.string().max(600),
+        rubricCriteria: z.array(z.string().max(200)).max(6),
+      }),
+    )
+    .min(1)
+    .max(10),
+  responses: z
+    .array(
+      z.object({
+        questionId: z.string().min(1).max(40),
+        answer: z.string().max(4000),
+      }),
+    )
+    .max(10),
+});
+
 export interface ApiRouterDeps {
   authMiddleware?: RequestHandler;
   syncSqlUser?: typeof syncSqlUser;
@@ -316,6 +428,10 @@ export interface ApiRouterDeps {
   readUserProfileAttachment?: typeof readUserProfileAttachment;
   deleteUserProfileAttachment?: typeof deleteUserProfileAttachment;
   deleteAllUserProfileAttachments?: typeof deleteAllUserProfileAttachments;
+  fetchLiveIndustryIntelligence?: typeof fetchLiveIndustryIntelligence;
+  fetchLiveJobsAndInternships?: typeof fetchLiveJobsAndInternships;
+  startAdaptiveMockInterview?: typeof startAdaptiveMockInterview;
+  evaluateAdaptiveMockInterview?: typeof evaluateAdaptiveMockInterview;
 }
 
 export function createApiRouter(deps: ApiRouterDeps = {}): Router {
@@ -334,6 +450,10 @@ export function createApiRouter(deps: ApiRouterDeps = {}): Router {
   const doReadAttachment = deps.readUserProfileAttachment ?? readUserProfileAttachment;
   const doDeleteAttachment = deps.deleteUserProfileAttachment ?? deleteUserProfileAttachment;
   const doDeleteAllAttachments = deps.deleteAllUserProfileAttachments ?? deleteAllUserProfileAttachments;
+  const doFetchIndustryIntel = deps.fetchLiveIndustryIntelligence ?? fetchLiveIndustryIntelligence;
+  const doFetchLiveJobs = deps.fetchLiveJobsAndInternships ?? fetchLiveJobsAndInternships;
+  const doStartMockInterview = deps.startAdaptiveMockInterview ?? startAdaptiveMockInterview;
+  const doEvaluateMockInterview = deps.evaluateAdaptiveMockInterview ?? evaluateAdaptiveMockInterview;
 
   // Public catalog reference endpoint (returns verified catalog counts)
   router.get('/catalog/summary', (_req, res) => {
@@ -475,6 +595,8 @@ export function createApiRouter(deps: ApiRouterDeps = {}): Router {
         evidenceLevel: parsed.data.evidenceLevel ?? null,
         mappedCatalogSkillId: parsed.data.mappedCatalogSkillId ?? null,
         profile: (parsed.data.profile ?? null) as StudentProfile | null,
+        previousReports: (parsed.data.previousReports ?? []) as unknown as IndividualAssessmentReport[],
+        confirmedCareerTitle: parsed.data.confirmedCareerTitle ?? null,
       });
       res.status(201).json(result);
     } catch (err) {
@@ -598,6 +720,12 @@ export function createApiRouter(deps: ApiRouterDeps = {}): Router {
         topMatches,
         gapReport,
         activePlan,
+        confirmedCareerTitle: ctxData.confirmedCareerTitle ?? null,
+        industryRadarSummary: ctxData.industryRadarSummary ?? null,
+        recentReportsSummary: ctxData.recentReportsSummary ?? null,
+        blueprintsCount: ctxData.blueprintsCount ?? 0,
+        jobApplicationsSummary: ctxData.jobApplicationsSummary ?? null,
+        mockInterviewSummary: ctxData.mockInterviewSummary ?? null,
       });
 
       try {
@@ -618,6 +746,119 @@ export function createApiRouter(deps: ApiRouterDeps = {}): Router {
     } catch (err) {
       console.error('AI assistant route error:', err instanceof Error ? err.message : String(err));
       res.status(500).json({ error: 'Unable to process AI guidance request right now.' });
+    }
+  });
+
+  // Live Industry Intelligence via Gemini Search Grounding + Cloud SQL cache
+  router.post('/industry/intelligence', authGuard, async (req: FirebaseAuthRequest, res) => {
+    const parsed = industryIntelSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid industry intelligence request.' });
+      return;
+    }
+    try {
+      const report = await doFetchIndustryIntel({
+        careerId: parsed.data.careerId,
+        careerTitle: parsed.data.careerTitle,
+        careerCategory: parsed.data.careerCategory,
+        technologies: parsed.data.technologies,
+        locationScope: parsed.data.locationScope,
+        forceRefresh: parsed.data.forceRefresh,
+      });
+      res.json(report);
+    } catch (err) {
+      console.error('Industry intelligence error:', err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: 'Unable to fetch industry intelligence right now.' });
+    }
+  });
+
+  // Live Jobs & Internships feed (SSRF-safe allowlisted public job APIs + deduplication + skill match)
+  router.post('/jobs/live', authGuard, async (req: FirebaseAuthRequest, res) => {
+    const parsed = liveJobsQuerySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid job search request.' });
+      return;
+    }
+    try {
+      const skillsCatalog = (
+        parsed.data.skillsCatalog && parsed.data.skillsCatalog.length > 0 ? parsed.data.skillsCatalog : SEED_SKILLS
+      ) as SkillCatalogItem[];
+      const result = await doFetchLiveJobs({
+        query: parsed.data.query,
+        jobTypeFilter: parsed.data.jobTypeFilter,
+        studentSkills: parsed.data.skills as StudentSkill[],
+        skillsCatalog,
+        targetCareerTitle: parsed.data.targetCareerTitle ?? null,
+      });
+      res.json(result);
+    } catch (err) {
+      console.error('Live jobs route error:', err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: 'Unable to retrieve job listings right now.' });
+    }
+  });
+
+  // Personal Learning Coach non-destructive study plan analysis
+  router.post('/coach/analyze', authGuard, async (req: FirebaseAuthRequest, res) => {
+    const parsed = coachAnalyzeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid study coach payload.' });
+      return;
+    }
+    try {
+      const suggestion = analyzeStudyPlanProgressForCoach({
+        plan: (parsed.data.activePlan ?? null) as StudyPlan | null,
+        reports: parsed.data.reports as unknown as IndividualAssessmentReport[],
+        profile: (parsed.data.profile ?? null) as StudentProfile | null,
+        todayIso: parsed.data.todayIso,
+      });
+      res.json(suggestion);
+    } catch (err) {
+      console.error('Learning coach error:', err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: 'Unable to analyze study plan right now.' });
+    }
+  });
+
+  // Adaptive Mock Interview Start
+  router.post('/interviews/start', authGuard, async (req: FirebaseAuthRequest, res) => {
+    const parsed = startMockInterviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid mock interview request.' });
+      return;
+    }
+    try {
+      const session = await doStartMockInterview({
+        careerId: parsed.data.careerId,
+        careerTitle: parsed.data.careerTitle,
+        focusSkills: parsed.data.focusSkills,
+        weakSkills: parsed.data.weakSkills,
+        targetJdExcerpt: parsed.data.targetJdExcerpt,
+        projects: parsed.data.projects as StudentProject[],
+        profile: (parsed.data.profile ?? null) as StudentProfile | null,
+      });
+      res.status(201).json(session);
+    } catch (err) {
+      console.error('Mock interview start error:', err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: 'Unable to start mock interview session.' });
+    }
+  });
+
+  // Adaptive Mock Interview Evaluate
+  router.post('/interviews/evaluate', authGuard, async (req: FirebaseAuthRequest, res) => {
+    const parsed = evaluateMockInterviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid mock interview responses.' });
+      return;
+    }
+    try {
+      const evaluation = await doEvaluateMockInterview({
+        careerTitle: parsed.data.careerTitle,
+        questions: parsed.data.questions as MockInterviewQuestion[],
+        responses: parsed.data.responses as MockInterviewResponse[],
+      });
+      res.json(evaluation);
+    } catch (err) {
+      console.error('Mock interview evaluation error:', err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: 'Unable to evaluate mock interview.' });
     }
   });
 

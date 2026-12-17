@@ -12,6 +12,13 @@ import {
   readUserProfileAttachment,
   saveUserProfileAttachment,
 } from './attachmentService.ts';
+import {
+  classifyGeminiError,
+  FALLBACK_GEMINI_MODEL,
+  getGeminiClient,
+  PRIMARY_GEMINI_MODEL,
+  runGeminiInteractionWithFallback,
+} from './geminiClient.ts';
 import { createApiRouter } from './routes.ts';
 import { requireFirebaseAuth, type FirebaseAuthRequest } from './middleware/auth.ts';
 
@@ -520,5 +527,316 @@ test('Profile attachments validate magic bytes, enforce UID isolation, and purge
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('Jobs service enforces SSRF allowlist, expired filtering, deduplication, and skill-match scoring', async () => {
+  const {
+    isAllowlistedJobHost,
+    deduplicateAndFilterJobs,
+    computeJobMatchForStudent,
+  } = await import('./jobsService.ts');
+
+  assert.equal(isAllowlistedJobHost('https://remotive.com/api/remote-jobs'), true);
+  assert.equal(isAllowlistedJobHost('http://169.254.169.254/latest/meta-data'), false);
+  assert.equal(isAllowlistedJobHost('https://evil.internal.local/jobs'), false);
+
+  const now = Date.parse('2026-06-15T00:00:00Z');
+  const { activeJobs, filteredExpiredCount, deduplicatedCount } = deduplicateAndFilterJobs(
+    [
+      {
+        id: 'j1',
+        employer: 'Acme Cloud',
+        roleTitle: 'Backend Intern',
+        location: 'Remote',
+        jobType: 'Internship',
+        applyUrl: 'https://acme.example.com/jobs/1',
+        sourceName: 'Remotive',
+        postedAt: '2026-06-10T00:00:00Z',
+        expiresAt: '2026-07-15T00:00:00Z',
+        isExpired: false,
+        lastVerifiedAt: '2026-06-15T00:00:00Z',
+        descriptionExcerpt: 'Node.js and PostgreSQL APIs',
+        requiredSkills: ['Node.js', 'PostgreSQL', 'Docker'],
+        isDirectEmployer: false,
+      },
+      {
+        id: 'j2',
+        employer: 'Acme Cloud',
+        roleTitle: 'Backend Intern',
+        location: 'Remote',
+        jobType: 'Internship',
+        applyUrl: 'https://acme.example.com/jobs/1?utm_source=mirror',
+        sourceName: 'Arbeitnow',
+        postedAt: '2026-06-11T00:00:00Z',
+        expiresAt: '2026-07-15T00:00:00Z',
+        isExpired: false,
+        lastVerifiedAt: '2026-06-15T00:00:00Z',
+        descriptionExcerpt: 'Duplicate posting',
+        requiredSkills: ['Node.js'],
+        isDirectEmployer: false,
+      },
+      {
+        id: 'j3',
+        employer: 'Old Corp',
+        roleTitle: 'Legacy Role',
+        location: 'Remote',
+        jobType: 'Full-Time',
+        applyUrl: 'https://old.example.com/jobs/2',
+        sourceName: 'The Muse',
+        postedAt: '2026-01-01T00:00:00Z',
+        expiresAt: '2026-02-01T00:00:00Z',
+        isExpired: false,
+        lastVerifiedAt: '2026-06-15T00:00:00Z',
+        descriptionExcerpt: 'Expired job',
+        requiredSkills: ['SQL'],
+        isDirectEmployer: false,
+      },
+    ],
+    now,
+  );
+
+  assert.equal(activeJobs.length, 1);
+  assert.equal(deduplicatedCount, 1);
+  assert.equal(filteredExpiredCount, 1);
+
+  const matched = computeJobMatchForStudent(
+    activeJobs[0],
+    [
+      {
+        id: 'sql',
+        skillId: 'sql',
+        skillName: 'PostgreSQL',
+        category: 'Databases',
+        proficiency: 4,
+        assessed: true,
+        assessedLevel: 4,
+        notes: '',
+        updatedAt: '',
+      },
+    ],
+    'Backend Developer',
+  );
+  assert.ok(matched.matchedSkills.includes('PostgreSQL'));
+  assert.ok(matched.missingSkills.includes('Docker'));
+  assert.ok(matched.matchScore >= 33);
+});
+
+test('Coach, Adaptive Interview, Industry Intel, and Adaptive Assessment routes respond cleanly with validation', async () => {
+  const router = createApiRouter({
+    authMiddleware: (req: FirebaseAuthRequest, _res, next) => {
+      req.firebaseUser = {
+        uid: 'student-stage3',
+        email: 'stage3@mitaoe.ac.in',
+        email_verified: true,
+      } as FirebaseAuthRequest['firebaseUser'];
+      next();
+    },
+    fetchLiveIndustryIntelligence: async (input) => ({
+      careerId: input.careerId,
+      careerTitle: input.careerTitle,
+      locationScope: input.locationScope ?? 'Global',
+      summary: 'Verified industry intelligence summary for backend roles.',
+      coreIndustrySkills: ['SQL', 'REST APIs', 'Docker'],
+      emergingSkills: ['OpenTelemetry'],
+      employerExpectations: ['Write automated tests'],
+      qualificationsAndPrereqs: ['CS degree or equivalent project portfolio'],
+      careerStages: ['Intern -> Junior -> Mid -> Senior'],
+      sources: [{ title: 'MDN', url: 'https://developer.mozilla.org/' }],
+      sourceMode: 'live-search',
+      lastVerifiedAt: '2026-06-15T00:00:00Z',
+      disclaimer: 'Verified sources',
+    }),
+    fetchLiveJobsAndInternships: async () => ({
+      listings: [],
+      feedSourcesUsed: ['Remotive API'],
+      filteredExpiredCount: 0,
+      deduplicatedCount: 0,
+      sourceMode: 'live',
+      fetchedAt: '2026-06-15T00:00:00Z',
+      notice: null,
+    }),
+  });
+
+  await withServer(router, async (baseUrl) => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = '';
+    try {
+      const intelRes = await fetch(`${baseUrl}/api/industry/intelligence`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          careerId: 'backend-developer',
+          careerTitle: 'Backend Developer',
+          technologies: ['Node.js', 'PostgreSQL'],
+        }),
+      });
+      assert.equal(intelRes.status, 200);
+      const intelJson = (await intelRes.json()) as { sourceMode: string; sources: Array<{ url: string }> };
+      assert.equal(intelJson.sourceMode, 'live-search');
+      assert.equal(intelJson.sources[0].url, 'https://developer.mozilla.org/');
+
+      const jobsRes = await fetch(`${baseUrl}/api/jobs/live`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: 'Backend', jobTypeFilter: 'internship' }),
+      });
+      assert.equal(jobsRes.status, 200);
+
+      const coachRes = await fetch(`${baseUrl}/api/coach/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ activePlan: null, reports: [] }),
+      });
+      assert.equal(coachRes.status, 200);
+      const coachJson = (await coachRes.json()) as { pacingStatus: string };
+      assert.equal(coachJson.pacingStatus, 'no_plan');
+
+      const miStart = await fetch(`${baseUrl}/api/interviews/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          careerId: 'backend-developer',
+          careerTitle: 'Backend Developer',
+          focusSkills: ['SQL', 'REST APIs'],
+          weakSkills: ['Docker'],
+        }),
+      });
+      assert.equal(miStart.status, 201);
+      const miData = (await miStart.json()) as {
+        questions: Array<{
+          id: string;
+          type: 'technical' | 'behavioral' | 'scenario' | 'system_design';
+          topic: string;
+          skillFocus: string;
+          difficulty: 'Foundational' | 'Intermediate' | 'Advanced';
+          prompt: string;
+          rubricCriteria: string[];
+        }>;
+      };
+      assert.equal(miData.questions.length, 4);
+
+      const miEval = await fetch(`${baseUrl}/api/interviews/evaluate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          careerTitle: 'Backend Developer',
+          questions: miData.questions,
+          responses: miData.questions.map((q) => ({
+            questionId: q.id,
+            answer:
+              'I isolate failure modes using structured logging and automated integration tests because reproducible trade-offs prevent production regressions. For instance, we verify edge case transactions before rollout.',
+          })),
+        }),
+      });
+      assert.equal(miEval.status, 200);
+      const evalJson = (await miEval.json()) as { overallScore: number; rubricBreakdown: unknown[] };
+      assert.ok(evalJson.overallScore > 0);
+      assert.equal(evalJson.rubricBreakdown.length, 4);
+
+      // Adaptive assessment start passes previousReports & returns adaptiveContext
+      const adaptiveStart = await fetch(`${baseUrl}/api/assessments/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'skill',
+          skillId: 'sql',
+          skillName: 'SQL & Relational Databases',
+          category: 'Databases',
+          confirmedCareerTitle: 'Backend Developer',
+          previousReports: [
+            {
+              id: 'r1',
+              mode: 'skill',
+              skillId: 'sql',
+              skillName: 'SQL & Relational Databases',
+              completedAt: '2026-06-10T00:00:00Z',
+              percentage: 55,
+              topicBreakdown: [
+                { topic: 'Indexing & Transactions', earnedPoints: 1, maxPoints: 5, percentage: 20, status: 'Gap' },
+              ],
+            },
+          ],
+        }),
+      });
+      assert.equal(adaptiveStart.status, 201);
+      const adaptiveData = (await adaptiveStart.json()) as { attemptNumber: number; adaptiveContext: string };
+      assert.equal(adaptiveData.attemptNumber, 2);
+      assert.match(adaptiveData.adaptiveContext, /Indexing & Transactions/);
+
+      // Unified AI assistant emits confirmation-gated proposedAction
+      const aiRes = await fetch(`${baseUrl}/api/ai/assist`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'Should I switch career to Backend Developer or create a project blueprint?',
+          assistantMode: 'career-explain',
+        }),
+      });
+      assert.equal(aiRes.status, 200);
+      const aiJson = (await aiRes.json()) as { proposedAction?: { type: string } };
+      assert.ok(aiJson.proposedAction);
+      assert.equal(aiJson.proposedAction?.type, 'switch_career');
+
+      // Project blueprint request mentioning target career must propose create_project_blueprint
+      const bpAiRes = await fetch(`${baseUrl}/api/ai/assist`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'Create a project blueprint for my target career.',
+          assistantMode: 'career-explain',
+        }),
+      });
+      assert.equal(bpAiRes.status, 200);
+      const bpAiJson = (await bpAiRes.json()) as { proposedAction?: { type: string } };
+      assert.ok(bpAiJson.proposedAction);
+      assert.equal(bpAiJson.proposedAction?.type, 'create_project_blueprint');
+    } finally {
+      process.env.GEMINI_API_KEY = prevKey;
+    }
+  });
+});
+
+test('geminiClient reads process.env.GEMINI_API_KEY dynamically, classifies errors, and falls back on 429 quota', async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  try {
+    process.env.GEMINI_API_KEY = '';
+    assert.equal(getGeminiClient(), null);
+    process.env.GEMINI_API_KEY = 'MY_GEMINI_API_KEY';
+    assert.equal(getGeminiClient(), null);
+    process.env.GEMINI_API_KEY = 'AIzaSyTestExampleKeyValue1234567890';
+    assert.ok(getGeminiClient() !== null);
+
+    assert.equal(classifyGeminiError(Object.assign(new Error('rate limit'), { status: 429 })), 'quota');
+    assert.equal(classifyGeminiError(new Error('API_KEY_INVALID')), 'invalid-key');
+    assert.equal(classifyGeminiError(new Error('socket hang up')), 'other');
+
+    const modelsTried: string[] = [];
+    const fakeAi = {
+      interactions: {
+        create: async (req: { model: string }) => {
+          modelsTried.push(req.model);
+          if (req.model === PRIMARY_GEMINI_MODEL) {
+            const err = new Error('429 Rate limit exceeded for model gemini-4-hydrogen');
+            (err as { status?: number }).status = 429;
+            throw err;
+          }
+          return { output_text: '{"ok":true}' };
+        },
+      },
+    };
+
+    const result = await runGeminiInteractionWithFallback({
+      ai: fakeAi as unknown as NonNullable<ReturnType<typeof getGeminiClient>>,
+      timeoutMs: 2000,
+      buildRequest: (model) => ({ model, input: 'ping', store: false }),
+    });
+    assert.deepEqual(modelsTried, [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL]);
+    assert.equal(result.modelUsed, FALLBACK_GEMINI_MODEL);
+    assert.equal(result.interaction.output_text, '{"ok":true}');
+  } finally {
+    process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+
 
 

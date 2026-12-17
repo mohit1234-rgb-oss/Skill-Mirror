@@ -1,14 +1,21 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bookmark, BookmarkCheck, Camera, History, Info, SlidersHorizontal } from 'lucide-react';
+import { Bookmark, BookmarkCheck, Camera, CheckCircle2, History, Info, Radar, SlidersHorizontal } from 'lucide-react';
 import { AppShell } from '../../components/AppShell.tsx';
 import { useApp } from '../../context/AppContext.tsx';
 import { ALIGNMENT_DISCLAIMER } from '../../shared/matching.ts';
 import { PROFICIENCY_LABELS } from '../../shared/types.ts';
 
 export function MatchingPage() {
-  const { workspace, saveMatchSnapshot, toggleSavedCareer } = useApp();
+  const {
+    workspace,
+    saveMatchSnapshot,
+    toggleSavedCareer,
+    confirmTargetCareer,
+    toggleShortlistCareer,
+  } = useApp();
   const [savingSnap, setSavingSnap] = useState(false);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [snapFeedback, setSnapFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState('All');
@@ -17,6 +24,11 @@ export function MatchingPage() {
     (m) => selectedCategory === 'All' || m.category === selectedCategory,
   );
   const history = workspace?.recommendationsHistory ?? [];
+  const confirmedCareer = workspace?.confirmedCareer ?? null;
+  const shortlistedIds = workspace?.careerPreferences?.shortlistedCareerIds ?? [];
+  const shortlistedMatches = (workspace?.matches ?? []).filter((m) =>
+    shortlistedIds.includes(m.careerId),
+  );
 
   async function handleSaveSnapshot() {
     setSavingSnap(true);
@@ -38,6 +50,29 @@ export function MatchingPage() {
       await toggleSavedCareer(careerId);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update saved career.');
+    }
+  }
+
+  async function handleConfirmCareer(careerId: string, title: string) {
+    setErrorMsg(null);
+    setSnapFeedback(null);
+    setConfirmingId(careerId);
+    try {
+      await confirmTargetCareer(careerId);
+      setSnapFeedback(`Confirmed Target Career: ${title}. You can switch anytime.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to confirm target career.');
+    } finally {
+      setConfirmingId(null);
+    }
+  }
+
+  async function handleShortlistToggle(careerId: string) {
+    setErrorMsg(null);
+    try {
+      await toggleShortlistCareer(careerId);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update shortlisted careers.');
     }
   }
 
@@ -83,6 +118,80 @@ export function MatchingPage() {
           </div>
         )}
 
+        {/* Confirmed Target Career Status */}
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs sm:text-sm text-slate-700">
+            {confirmedCareer ? (
+              <span>
+                Confirmed Target Career:{' '}
+                <strong className="text-slate-900">{confirmedCareer.title}</strong>
+                <span className="text-slate-500"> · Switch anytime from the cards below.</span>
+              </span>
+            ) : (
+              <span>
+                Target Career not confirmed yet. Compare options below and click{' '}
+                <strong className="text-slate-900">Confirm Target Career</strong> on your chosen path.
+              </span>
+            )}
+          </div>
+          {confirmedCareer && (
+            <div className="flex items-center gap-3 text-xs font-semibold shrink-0">
+              <Link to={`/app/industry-radar?career=${confirmedCareer.id}`} className="text-indigo-700 hover:underline">
+                Industry Radar
+              </Link>
+              <Link to={`/app/study-planner?career=${confirmedCareer.id}`} className="text-teal-700 hover:underline">
+                7-Phase Roadmap
+              </Link>
+            </div>
+          )}
+        </div>
+
+        {/* Shortlisted Side-by-Side Comparison */}
+        {shortlistedMatches.length >= 2 && (
+          <section className="bg-white border border-indigo-200 rounded-xl p-5 space-y-3">
+            <h2 className="font-display text-base font-bold text-slate-900">
+              Shortlisted Career Comparison ({shortlistedMatches.length})
+            </h2>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500">
+                    <th className="py-2 pr-4 font-semibold">Career Track</th>
+                    <th className="py-2 px-3 font-semibold">Alignment</th>
+                    <th className="py-2 px-3 font-semibold">Assessed Req.</th>
+                    <th className="py-2 px-3 font-semibold">Missing / Unassessed</th>
+                    <th className="py-2 pl-3 font-semibold text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {shortlistedMatches.map((sm) => (
+                    <tr key={sm.careerId}>
+                      <td className="py-2.5 pr-4 font-semibold text-slate-900">{sm.careerTitle}</td>
+                      <td className="py-2.5 px-3 font-mono font-bold text-teal-700 tabular-nums">{sm.matchScore}%</td>
+                      <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600">
+                        {sm.assessedRequiredCount}/{sm.totalRequiredCount}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600">
+                        {sm.missingOrUnassessedSkills.slice(0, 3).map((s) => s.skillName).join(', ') || 'None'}
+                      </td>
+                      <td className="py-2.5 pl-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmCareer(sm.careerId, sm.careerTitle)}
+                          disabled={confirmedCareer?.id === sm.careerId || confirmingId === sm.careerId}
+                          className="font-semibold text-indigo-700 hover:underline disabled:text-teal-700"
+                        >
+                          {confirmedCareer?.id === sm.careerId ? 'Confirmed' : 'Confirm'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
         {/* Domain Filter */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-2">
@@ -117,6 +226,8 @@ export function MatchingPage() {
           <div className="lg:col-span-8 space-y-4">
             {matches.map((m, idx) => {
               const saved = Boolean(workspace?.savedCareerIds.includes(m.careerId));
+              const isConfirmed = confirmedCareer?.id === m.careerId;
+              const isShortlisted = shortlistedIds.includes(m.careerId);
               return (
                 <article
                   key={m.careerId}
@@ -144,18 +255,50 @@ export function MatchingPage() {
                           {m.assessedRequiredCount}/{m.totalRequiredCount} req. assessed ({m.assessedRatio}%)
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleSave(m.careerId)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
-                          saved
-                            ? 'bg-teal-50 border-teal-300 text-teal-800'
-                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        {saved ? <BookmarkCheck className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}
-                        <span>{saved ? 'Saved' : 'Save'}</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmCareer(m.careerId, m.careerTitle)}
+                          disabled={isConfirmed || confirmingId === m.careerId}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
+                            isConfirmed
+                              ? 'bg-teal-600 text-white'
+                              : 'bg-[#0f1b33] hover:bg-[#172747] text-white'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>
+                            {isConfirmed
+                              ? 'Confirmed Target'
+                              : confirmingId === m.careerId
+                                ? 'Confirming...'
+                                : 'Confirm Target'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleShortlistToggle(m.careerId)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 ${
+                            isShortlisted
+                              ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span>{isShortlisted ? 'Shortlisted' : 'Shortlist'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSave(m.careerId)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+                            saved
+                              ? 'bg-teal-50 border-teal-300 text-teal-800'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {saved ? <BookmarkCheck className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}
+                          <span>{saved ? 'Saved' : 'Save'}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -224,6 +367,13 @@ export function MatchingPage() {
                   </div>
 
                   <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-4 text-xs font-semibold">
+                    <Link
+                      to={`/app/industry-radar?career=${m.careerId}`}
+                      className="inline-flex items-center gap-1.5 text-teal-700 hover:underline"
+                    >
+                      <Radar className="w-3.5 h-3.5" />
+                      <span>Industry Skill Radar</span>
+                    </Link>
                     <Link
                       to={`/app/skill-gap?career=${m.careerId}`}
                       className="inline-flex items-center gap-1.5 text-indigo-700 hover:underline"

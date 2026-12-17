@@ -28,7 +28,14 @@ const CATEGORIES: Array<'All' | CareerCategory> = [
 export function CareersPage({ inWorkspace = false }: { inWorkspace?: boolean }) {
   const { slug } = useParams();
   const navigate = useNavigate();
-  const { user, workspace, publicCatalog, toggleSavedCareer } = useApp();
+  const {
+    user,
+    workspace,
+    publicCatalog,
+    toggleSavedCareer,
+    confirmTargetCareer,
+    toggleShortlistCareer,
+  } = useApp();
 
   const catalog = workspace?.catalog ?? publicCatalog;
   const careers = catalog.careers;
@@ -42,6 +49,8 @@ export function CareersPage({ inWorkspace = false }: { inWorkspace?: boolean }) 
   const [selectedSkillFilter, setSelectedSkillFilter] = useState('All');
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [showCompare, setShowCompare] = useState(false);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const basePath = inWorkspace ? '/app/careers' : '/careers';
@@ -98,6 +107,40 @@ export function CareersPage({ inWorkspace = false }: { inWorkspace?: boolean }) 
     }
   }
 
+  async function handleConfirmCareer(careerId: string, careerTitle: string) {
+    if (!user) {
+      navigate('/login');
+      return;
+    }
+    setErrorMsg(null);
+    setActionMsg(null);
+    setConfirmingId(careerId);
+    try {
+      await confirmTargetCareer(careerId);
+      setActionMsg(`Confirmed "${careerTitle}" as your target career. Skill Radar, Roadmaps, and Mock Interviews now personalize to this role.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to confirm target career.');
+    } finally {
+      setConfirmingId(null);
+    }
+  }
+
+  async function handleShortlistToggle(careerId: string) {
+    if (!user) {
+      navigate('/login');
+      return;
+    }
+    setErrorMsg(null);
+    try {
+      await toggleShortlistCareer(careerId);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update shortlisted careers.');
+    }
+  }
+
+  const confirmedCareerId = workspace?.confirmedCareer?.id ?? '';
+  const shortlistedIds = workspace?.careerPreferences?.shortlistedCareerIds ?? [];
+
   const content = selectedCareer ? (
     <CareerDetailView
       career={selectedCareer}
@@ -105,8 +148,13 @@ export function CareersPage({ inWorkspace = false }: { inWorkspace?: boolean }) 
       skillsMap={skillsMap}
       resources={catalog.resources.filter((r) => r.careerIds.includes(selectedCareer.id))}
       saved={Boolean(workspace?.savedCareerIds.includes(selectedCareer.id))}
+      isConfirmed={confirmedCareerId === selectedCareer.id}
+      confirming={confirmingId === selectedCareer.id}
+      shortlisted={shortlistedIds.includes(selectedCareer.id)}
       matchResult={workspace?.matches.find((m) => m.careerId === selectedCareer.id) ?? null}
       onToggleSave={() => handleSaveToggle(selectedCareer.id)}
+      onConfirmCareer={() => handleConfirmCareer(selectedCareer.id, selectedCareer.title)}
+      onToggleShortlist={() => handleShortlistToggle(selectedCareer.id)}
       inWorkspace={inWorkspace}
       isSignedIn={Boolean(user)}
     />
@@ -122,21 +170,64 @@ export function CareersPage({ inWorkspace = false }: { inWorkspace?: boolean }) 
             Explore {careers.length} Technical Career Tracks
           </h2>
           <p className="text-sm text-slate-600 max-w-2xl">
-            Inspect required proficiency rubrics, relevant engineering subjects, suggested projects, and verified resources. No fabricated salaries or placement claims.
+            Inspect required proficiency rubrics, prerequisites, progression stages, and confirm your target career. Switch anytime.
           </p>
         </div>
 
-        {compareIds.length >= 2 && (
-          <button
-            type="button"
-            onClick={() => setShowCompare((prev) => !prev)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0f1b33] hover:bg-[#172747] text-white text-sm font-semibold whitespace-nowrap shrink-0"
-          >
-            <GitCompare className="w-4 h-4 text-teal-300" />
-            <span>Compare Selected ({compareIds.length})</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {inWorkspace && shortlistedIds.length >= 2 && (
+            <button
+              type="button"
+              onClick={() => {
+                setCompareIds(shortlistedIds.slice(0, 3));
+                setShowCompare(true);
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-900 text-xs font-semibold whitespace-nowrap shrink-0"
+            >
+              <span>Compare Shortlist ({shortlistedIds.length})</span>
+            </button>
+          )}
+          {compareIds.length >= 2 && (
+            <button
+              type="button"
+              onClick={() => setShowCompare((prev) => !prev)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0f1b33] hover:bg-[#172747] text-white text-sm font-semibold whitespace-nowrap shrink-0"
+            >
+              <GitCompare className="w-4 h-4 text-teal-300" />
+              <span>Compare Selected ({compareIds.length})</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {inWorkspace && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs sm:text-sm text-slate-700">
+            {workspace?.confirmedCareer ? (
+              <span>
+                Confirmed Target Career:{' '}
+                <strong className="text-slate-900">{workspace.confirmedCareer.title}</strong>
+                <span className="text-slate-500"> · {workspace.confirmedCareer.category}</span>
+              </span>
+            ) : (
+              <span>
+                No target career confirmed yet. Explore profiles below and click{' '}
+                <strong className="text-slate-900">Confirm Target</strong> to lock in personalized radar, roadmaps, and prep.
+              </span>
+            )}
+          </div>
+          {workspace?.confirmedCareer && (
+            <div className="flex items-center gap-3 text-xs font-semibold shrink-0">
+              <Link to="/app/industry-radar" className="text-indigo-700 hover:underline whitespace-nowrap">
+                Open Industry Radar
+              </Link>
+              <Link to="/app/study-planner" className="text-teal-700 hover:underline whitespace-nowrap">
+                Build 7-Phase Roadmap
+              </Link>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Search & Filters */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
@@ -372,14 +463,24 @@ export function CareersPage({ inWorkspace = false }: { inWorkspace?: boolean }) 
                     <span>Compare</span>
                   </label>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     {inWorkspace && (
-                      <Link
-                        to={`/app/skill-gap?career=${career.id}`}
-                        className="text-xs font-semibold text-teal-700 hover:text-teal-800 whitespace-nowrap"
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmCareer(career.id, career.title)}
+                        disabled={confirmingId === career.id}
+                        className={`text-xs font-semibold whitespace-nowrap ${
+                          confirmedCareerId === career.id
+                            ? 'text-teal-700'
+                            : 'text-slate-700 hover:text-indigo-700'
+                        }`}
                       >
-                        Skill Gap
-                      </Link>
+                        {confirmedCareerId === career.id
+                          ? 'Confirmed Target'
+                          : confirmingId === career.id
+                            ? 'Confirming...'
+                            : 'Confirm Target'}
+                      </button>
                     )}
                     <Link
                       to={`${basePath}/${career.slug}`}
@@ -404,6 +505,11 @@ export function CareersPage({ inWorkspace = false }: { inWorkspace?: boolean }) 
         title={selectedCareer ? selectedCareer.title : 'Career Exploration'}
         breadcrumb={selectedCareer ? `Career Catalogue / ${selectedCareer.title}` : 'SkillMirror / Career Catalogue'}
       >
+        {actionMsg && (
+          <div className="mb-4 p-3.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-xs">
+            {actionMsg}
+          </div>
+        )}
         {errorMsg && (
           <div className="mb-4 p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs">
             {errorMsg}
@@ -434,14 +540,19 @@ function CareerDetailView({
   skillsMap,
   resources,
   saved,
+  isConfirmed,
+  confirming,
+  shortlisted,
   matchResult,
   onToggleSave,
+  onConfirmCareer,
+  onToggleShortlist,
   inWorkspace,
   isSignedIn,
 }: {
   career: Career;
   basePath: string;
-  skillsMap: Map<string, { id: string; name: string }>;
+  skillsMap: Map<string, { id: string; name: string; prerequisites?: string[] }>;
   resources: Array<{
     id: string;
     title: string;
@@ -453,11 +564,30 @@ function CareerDetailView({
     estimatedHours: number;
   }>;
   saved: boolean;
-  matchResult: { matchScore: number; assessedRequiredCount: number; totalRequiredCount: number; explanation: string } | null;
+  isConfirmed: boolean;
+  confirming: boolean;
+  shortlisted: boolean;
+  matchResult: {
+    matchScore: number;
+    assessedRequiredCount: number;
+    totalRequiredCount: number;
+    explanation: string;
+    missingOrUnassessedSkills?: Array<{ skillName: string }>;
+  } | null;
   onToggleSave: () => void;
+  onConfirmCareer: () => void;
+  onToggleShortlist: () => void;
   inWorkspace: boolean;
   isSignedIn: boolean;
 }) {
+  const prerequisiteNames = Array.from(
+    new Set(
+      career.requiredSkills.flatMap((req) =>
+        (skillsMap.get(req.skillId)?.prerequisites ?? []).map((pid) => skillsMap.get(pid)?.name ?? pid),
+      ),
+    ),
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -470,6 +600,40 @@ function CareerDetailView({
         </Link>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {inWorkspace && (
+            <>
+              <button
+                type="button"
+                onClick={onConfirmCareer}
+                disabled={confirming || isConfirmed}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  isConfirmed
+                    ? 'bg-teal-600 text-white'
+                    : 'bg-[#0f1b33] hover:bg-[#172747] text-white'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>
+                  {isConfirmed
+                    ? 'Confirmed Target Career'
+                    : confirming
+                      ? 'Confirming...'
+                      : 'Confirm Target Career'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onToggleShortlist}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  shortlisted
+                    ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span>{shortlisted ? 'Shortlisted' : 'Shortlist'}</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={onToggleSave}
@@ -504,6 +668,12 @@ function CareerDetailView({
               {career.title}
             </h1>
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed">{career.description}</p>
+            {matchResult && inWorkspace && (
+              <p className="text-xs text-slate-700 pt-1 leading-relaxed">
+                <strong className="text-slate-900">Why this fits your profile: </strong>
+                {matchResult.explanation}
+              </p>
+            )}
           </div>
 
           {matchResult && inWorkspace && (
@@ -515,6 +685,11 @@ function CareerDetailView({
               <p className="text-xs text-slate-600">
                 {matchResult.assessedRequiredCount}/{matchResult.totalRequiredCount} required skills assessed
               </p>
+              {matchResult.missingOrUnassessedSkills && matchResult.missingOrUnassessedSkills.length > 0 && (
+                <p className="text-[11px] text-amber-800 pt-1">
+                  Missing/Unassessed: {matchResult.missingOrUnassessedSkills.slice(0, 3).map((s) => s.skillName).join(', ')}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -596,15 +771,39 @@ function CareerDetailView({
         </section>
       </div>
 
-      {/* Academic Subjects & Suggested Projects */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {/* Prerequisites, Academic Subjects & Career Progression Stages */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
-          <h2 className="font-display text-lg font-bold text-slate-900">Relevant Academic Subjects</h2>
+          <h2 className="font-display text-lg font-bold text-slate-900">Prerequisites & Subjects</h2>
+          {prerequisiteNames.length > 0 && (
+            <p className="text-xs text-slate-600">
+              <strong className="text-slate-800">Foundational Prerequisites: </strong>
+              {prerequisiteNames.join(' · ')}
+            </p>
+          )}
           <ul className="space-y-2 text-sm text-slate-700 list-disc pl-5">
             {career.relevantSubjects.map((sub) => (
               <li key={sub}>{sub}</li>
             ))}
           </ul>
+        </section>
+
+        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+          <h2 className="font-display text-lg font-bold text-slate-900">Career Progression Stages</h2>
+          <ol className="space-y-2.5 text-sm text-slate-700 list-decimal pl-5">
+            <li>
+              <strong>Intern / Entry-Level:</strong> Core foundations in{' '}
+              {career.requiredSkills.slice(0, 2).map((r) => skillsMap.get(r.skillId)?.name ?? r.skillId).join(' & ')}.
+            </li>
+            <li>
+              <strong>Mid-Level Engineer:</strong> Production systems, testing, and specialisation in{' '}
+              {career.specialisations[0] ?? career.category}.
+            </li>
+            <li>
+              <strong>Senior / Specialist:</strong> Architecture leadership across{' '}
+              {career.specialisations.slice(0, 2).join(' and ') || career.technologies.slice(0, 3).join(', ')}.
+            </li>
+          </ol>
         </section>
 
         <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">

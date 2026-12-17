@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import type {
   CareerMatchResult,
@@ -6,8 +5,14 @@ import type {
   StudentProfile,
   StudentSkill,
   StudyPlan,
+  UnifiedAiProposedAction,
 } from '../src/shared/types.ts';
 import { PROFICIENCY_LABELS } from '../src/shared/types.ts';
+import {
+  classifyGeminiError,
+  getGeminiClient,
+  runGeminiInteractionWithFallback,
+} from './geminiClient.ts';
 
 export type AssistantMode =
   | 'career-explain'
@@ -25,6 +30,7 @@ export interface AssistantResponsePayload {
   nextSteps: string[];
   projectIdeas: string[];
   conceptBreakdown: string;
+  proposedAction?: UnifiedAiProposedAction | null;
   disclaimer: string;
 }
 
@@ -69,17 +75,6 @@ function stripJsonCodeFences(raw: string): string {
   return fenced ? fenced[1].trim() : trimmed;
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const key = process.env.GEMINI_API_KEY?.trim();
-  if (!key || key === 'MY_GEMINI_API_KEY' || key.length < 12) {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey: key,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-}
-
 export interface AssistantContext {
   prompt: string;
   assistantMode: AssistantMode;
@@ -88,6 +83,67 @@ export interface AssistantContext {
   topMatches: CareerMatchResult[];
   gapReport: SkillGapReport | null;
   activePlan: StudyPlan | null;
+  confirmedCareerTitle?: string | null;
+  industryRadarSummary?: string | null;
+  recentReportsSummary?: string | null;
+  blueprintsCount?: number;
+  jobApplicationsSummary?: string | null;
+  mockInterviewSummary?: string | null;
+}
+
+function inferProposedAction(ctx: AssistantContext): UnifiedAiProposedAction | null {
+  const lower = ctx.prompt.toLowerCase();
+  const candidates: Array<{ index: number; action: UnifiedAiProposedAction }> = [];
+
+  const blueprintMatch = lower.match(/blueprint|project idea|build a project|portfolio project/);
+  if (blueprintMatch && (ctx.gapReport || ctx.topMatches[0])) {
+    const cId = ctx.gapReport?.careerId || ctx.topMatches[0].careerId;
+    const cTitle = ctx.gapReport?.careerTitle || ctx.topMatches[0].careerTitle;
+    candidates.push({
+      index: blueprintMatch.index ?? 0,
+      action: {
+        id: `act-bp-${cId}`,
+        type: 'create_project_blueprint',
+        title: `Generate Project Blueprint for ${cTitle}`,
+        summary: `Creates a guided, milestone-tracked project blueprint targeting your current missing skills for ${cTitle}.`,
+        payload: { careerId: cId, careerTitle: cTitle },
+      },
+    });
+  }
+
+  const planMatch = lower.match(/revise|reschedule|adjust plan|coach|study plan|roadmap/);
+  if (planMatch && ctx.activePlan) {
+    candidates.push({
+      index: planMatch.index ?? 0,
+      action: {
+        id: `act-plan-${ctx.activePlan.id}`,
+        type: 'revise_study_plan',
+        title: `Run Learning Coach Review on "${ctx.activePlan.title}"`,
+        summary: `Analyzes overdue tasks and recent assessment gaps and prepares non-destructive schedule edits for your approval.`,
+        payload: { planId: ctx.activePlan.id },
+      },
+    });
+  }
+
+  const careerMatch = lower.match(/(switch|change|confirm|set)(?: my| the)?(?: target)? career/);
+  if (careerMatch && ctx.topMatches[0]) {
+    const candidate =
+      ctx.topMatches.find((m) => lower.includes(m.careerTitle.toLowerCase())) ?? ctx.topMatches[0];
+    candidates.push({
+      index: careerMatch.index ?? 0,
+      action: {
+        id: `act-career-${candidate.careerId}`,
+        type: 'switch_career',
+        title: `Confirm Target Career: ${candidate.careerTitle}`,
+        summary: `Sets "${candidate.careerTitle}" as your confirmed target career (${candidate.matchScore}% deterministic alignment). Nothing changes until you click Approve & Apply.`,
+        payload: { careerId: candidate.careerId, careerTitle: candidate.careerTitle },
+      },
+    });
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.index - b.index);
+  return candidates[0].action;
 }
 
 function buildDeterministicFallback(ctx: AssistantContext, reason: string): AssistantResponsePayload {
@@ -97,6 +153,9 @@ function buildDeterministicFallback(ctx: AssistantContext, reason: string): Assi
   const unassessedSkills = ctx.skills.filter((s) => !s.assessed || s.proficiency === 0);
 
   const keyInsights: string[] = [];
+  if (ctx.confirmedCareerTitle) {
+    keyInsights.push(`Confirmed Target Career: ${ctx.confirmedCareerTitle}.`);
+  }
   if (assessedSkills.length > 0) {
     keyInsights.push(
       `Your assessed strengths currently include ${assessedSkills
@@ -117,7 +176,9 @@ function buildDeterministicFallback(ctx: AssistantContext, reason: string): Assi
     );
   }
 
-  if (gapReport) {
+  if (ctx.industryRadarSummary) {
+    keyInsights.push(`Industry Radar: ${ctx.industryRadarSummary}`);
+  } else if (gapReport) {
     keyInsights.push(
       `For ${gapReport.careerTitle}, deterministic alignment is ${gapReport.overallMatchScore}% with ${gapReport.assessedRequiredCount}/${gapReport.totalRequiredCount} required skills assessed.`,
     );
@@ -125,6 +186,10 @@ function buildDeterministicFallback(ctx: AssistantContext, reason: string): Assi
     keyInsights.push(
       `Top deterministic career alignment: ${topMatch.careerTitle} (${topMatch.matchScore}% estimated alignment, ${topMatch.assessedRequiredCount}/${topMatch.totalRequiredCount} required skills assessed).`,
     );
+  }
+
+  if (ctx.mockInterviewSummary) {
+    keyInsights.push(`Mock Interviews: ${ctx.mockInterviewSummary}`);
   }
 
   const nextSteps: string[] = [];
@@ -136,7 +201,7 @@ function buildDeterministicFallback(ctx: AssistantContext, reason: string): Assi
       );
     }
   } else {
-    nextSteps.push('Select a target career in Career Exploration or Career Matching to view a prerequisite-ordered skill-gap roadmap.');
+    nextSteps.push('Select and confirm a target career in Career Discovery to unlock a 7-phase skill-gap roadmap.');
   }
 
   if (ctx.activePlan) {
@@ -173,12 +238,13 @@ function buildDeterministicFallback(ctx: AssistantContext, reason: string): Assi
       gapReport
         ? `Guidance for ${gapReport.careerTitle} grounded in your current SkillMirror records (${gapReport.recommendedSequence.length} active skill gap(s) identified).`
         : 'Personalized academic & skill-planning guidance grounded in your current SkillMirror profile.',
-    keyInsights,
-    nextSteps,
+    keyInsights: keyInsights.slice(0, 6),
+    nextSteps: nextSteps.slice(0, 6),
     projectIdeas,
     conceptBreakdown,
+    proposedAction: inferProposedAction(ctx),
     disclaimer:
-      'All alignment percentages and skill levels shown come exclusively from SkillMirror’s deterministic engine and your saved records. This platform provides learning guidance, not placement guarantees.',
+      'All alignment percentages and skill levels shown come exclusively from SkillMirror’s deterministic engine and your saved records. Recommendations are educational guidance, not placement guarantees, and any proposed profile/plan action requires your explicit approval.',
   };
 }
 
@@ -236,6 +302,12 @@ export async function generateAssistantGuidance(
           totalTasks: ctx.activePlan.tasks.length,
         }
       : null,
+    confirmedTargetCareer: ctx.confirmedCareerTitle || 'Not confirmed yet',
+    industryRadarSummary: ctx.industryRadarSummary || null,
+    recentAssessmentsSummary: ctx.recentReportsSummary || null,
+    projectBlueprintsCount: ctx.blueprintsCount ?? 0,
+    jobApplicationsSummary: ctx.jobApplicationsSummary || null,
+    mockInterviewSummary: ctx.mockInterviewSummary || null,
   };
 
   const systemInstruction = `You are SkillMirror's academic and engineering study coach for engineering students (including MITAOE students).
@@ -247,57 +319,47 @@ STRICT SAFETY & ACCURACY RULES:
 5. Output valid JSON matching the exact requested schema.`;
 
   try {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const interactionPromise = ai.interactions.create({
-      model: 'gemini-4-hydrogen',
-      system_instruction: systemInstruction,
-      input: `Student request and verified profile context:\n${JSON.stringify(contextSnapshot, null, 2)}`,
-      generation_config: { thinking_level: 'medium' },
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            summary: { type: 'string', description: 'Concise 2-3 sentence direct answer grounded in the student data.' },
-            keyInsights: {
-              type: 'array',
-              items: { type: 'string' },
-              description: '2-4 specific observations referencing the student actual skills, unassessed gaps, or plan.',
+    const { interaction, modelUsed } = await runGeminiInteractionWithFallback({
+      ai,
+      timeoutMs: GEMINI_TIMEOUT_MS,
+      buildRequest: (model, isFallbackModel) => ({
+        model,
+        system_instruction: systemInstruction,
+        input: `Student request and verified profile context:\n${JSON.stringify(contextSnapshot, null, 2)}`,
+        generation_config: { thinking_level: isFallbackModel ? 'minimal' : 'medium' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string', description: 'Concise 2-3 sentence direct answer grounded in the student data.' },
+              keyInsights: {
+                type: 'array',
+                items: { type: 'string' },
+                description: '2-4 specific observations referencing the student actual skills, unassessed gaps, or plan.',
+              },
+              nextSteps: {
+                type: 'array',
+                items: { type: 'string' },
+                description: '2-4 concrete, prioritized study actions respecting prerequisites and weekly study hours.',
+              },
+              projectIdeas: {
+                type: 'array',
+                items: { type: 'string' },
+                description: '1-3 scoped engineering project ideas bridging the student current skills to target gaps.',
+              },
+              conceptBreakdown: {
+                type: 'string',
+                description: 'Clear technical explanation or study strategy addressing the student question.',
+              },
             },
-            nextSteps: {
-              type: 'array',
-              items: { type: 'string' },
-              description: '2-4 concrete, prioritized study actions respecting prerequisites and weekly study hours.',
-            },
-            projectIdeas: {
-              type: 'array',
-              items: { type: 'string' },
-              description: '1-3 scoped engineering project ideas bridging the student current skills to target gaps.',
-            },
-            conceptBreakdown: {
-              type: 'string',
-              description: 'Clear technical explanation or study strategy addressing the student question.',
-            },
+            required: ['summary', 'keyInsights', 'nextSteps', 'projectIdeas', 'conceptBreakdown'],
           },
-          required: ['summary', 'keyInsights', 'nextSteps', 'projectIdeas', 'conceptBreakdown'],
         },
-      },
+      }),
     });
-
-    const timeoutPromise = new Promise<never>((_resolve, reject) => {
-      timeoutHandle = setTimeout(() => {
-        reject(new Error(`Gemini assistant timed out after ${GEMINI_TIMEOUT_MS}ms`));
-      }, GEMINI_TIMEOUT_MS);
-    });
-
-    let interaction;
-    try {
-      interaction = await Promise.race([interactionPromise, timeoutPromise]);
-    } finally {
-      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
-    }
 
     const rawText = interaction.output_text?.trim();
     if (!rawText) {
@@ -310,16 +372,21 @@ STRICT SAFETY & ACCURACY RULES:
 
     return {
       mode: 'gemini',
-      modelUsed: 'gemini-4-hydrogen',
+      modelUsed,
       ...parsed.data,
+      proposedAction: inferProposedAction(ctx),
       disclaimer:
-        'AI explanations interpret your saved SkillMirror profile and deterministic calculations. Match scores, skill levels, and resource links remain strictly deterministic.',
+        'AI explanations interpret your saved SkillMirror profile and deterministic calculations. Match scores, skill levels, and resource links remain strictly deterministic; proposed actions require explicit confirmation.',
     };
   } catch (err) {
     console.warn('Gemini assistant fallback activated:', err instanceof Error ? err.message : String(err));
-    return buildDeterministicFallback(
-      ctx,
-      'Live Gemini generation was temporarily unavailable, so SkillMirror generated deterministic guidance from your records.',
-    );
+    const category = classifyGeminiError(err);
+    const reason =
+      category === 'quota'
+        ? 'Live Gemini API quota/rate limit was reached on the current Free Tier key (check Settings > Secrets to use a billing-enabled key), so SkillMirror generated deterministic guidance from your records.'
+        : category === 'invalid-key'
+          ? 'The configured Gemini API key was rejected upstream (check Settings > Secrets), so SkillMirror generated deterministic guidance from your records.'
+          : 'Live Gemini generation was temporarily unavailable, so SkillMirror generated deterministic guidance from your records.';
+    return buildDeterministicFallback(ctx, reason);
   }
 }

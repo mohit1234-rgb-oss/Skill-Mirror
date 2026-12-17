@@ -21,3 +21,13 @@
 10. **Immutable Field Overwrite**: Updating `/users/{uid}/studyPlans/{planId}` changing `createdAt` or `userId` -> **MUST DENY**.
 11. **Terminal State Bypass**: Updating a `studyPlans/{planId}` document whose `status` is already `'completed'` without admin override -> **MUST DENY**.
 12. **Unbounded Array / Type Poisoning**: Writing `techStack` with > 15 items or non-string first element, or `proficiency: 99` -> **MUST DENY**.
+
+## 3. Personalized Career Platform Subcollections (Phase 2)
+All new student subcollections live strictly under `/users/{userId}/...`, enforce `isOwner(userId)` read/write isolation, immutable `userId`/`createdAt`, bounded fields, and strict `hasOnly()` allowlists:
+- `/users/{userId}/careerPreferences/{prefId}` (`prefId == 'main'`): stores `selectedCareerId`, `shortlistedCareerIds` (<= 8), `portfolioTagline`, `portfolioPublicSummary`, `careerHistory` (<= 10).
+- `/users/{userId}/projectBlueprints/{blueprintId}`: stores career-aligned project blueprints with immutable `careerId`, milestone lists (<= 12), difficulty/status enums, and optional `linkedProjectId`.
+- `/users/{userId}/jobApplications/{appId}`: stores student-tracked jobs & internships with status enum (`Saved | Applied | Assessment | Interview | Offer | Rejected`), immutable core job identifiers after create, and `http(s)`-validated `applyUrl`.
+- `/users/{userId}/resumes/{resumeId}`: stores grounded ATS resume drafts with bounded entries (`projects`, `certifications`, `experienceEntries`, `skillsSummary`) and `lastTargetJd`.
+- `/users/{userId}/mockInterviews/{interviewId}`: stores adaptive mock interview questions, responses, rubric breakdown, overall score (`0..100` or `null`), strengths, improvements, and drill plan.
+- `/users/{userId}/studyTasks/{taskId}`: optionally stores `phase` strictly from the 7 canonical roadmap phases (`Foundations`, `Core Technical Skills`, `Practical Projects`, `Portfolio`, `ATS Resume`, `Mock Interviews`, `Job Preparation`).
+

@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,6 +11,7 @@ import {
   buildDeterministicSkillQuestions,
   buildFresherDiscoveryQuestions,
   buildFresherDiscoveryReport,
+  computeAdaptiveAssessmentContext,
   evaluateAssessmentResponses,
 } from '../src/shared/assessmentEngine.ts';
 import { SEED_CAREERS, SEED_RESOURCES, SEED_SKILLS } from '../src/shared/seedData.ts';
@@ -27,6 +27,7 @@ import type {
   SkillCatalogItem,
   StudentProfile,
 } from '../src/shared/types.ts';
+import { getGeminiClient, runGeminiInteractionWithFallback } from './geminiClient.ts';
 
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 
@@ -134,17 +135,6 @@ export function verifyAttemptToken(token: string): SignedAttemptPayload | null {
   }
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const key = process.env.GEMINI_API_KEY?.trim();
-  if (!key || key === 'MY_GEMINI_API_KEY' || key.length < 12) {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey: key,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-}
-
 const geminiQuestionsSchema = z.object({
   questions: z
     .array(
@@ -167,61 +157,73 @@ async function tryGenerateGeminiSkillQuestions(params: {
   skillName: string;
   category: string;
   selfDeclaredLevel: ProficiencyLevel;
+  recommendedDifficulty?: 'Foundational' | 'Intermediate' | 'Advanced';
+  weakTopics?: string[];
+  confirmedCareerTitle?: string | null;
   profile: StudentProfile | null;
 }): Promise<AssessmentQuestionWithKey[] | null> {
   const ai = getGeminiClient();
   if (!ai) return null;
 
+  const targetDiff =
+    params.recommendedDifficulty ??
+    (params.selfDeclaredLevel >= 4 ? 'Advanced' : params.selfDeclaredLevel >= 2 ? 'Intermediate' : 'Foundational');
+  const weakHint =
+    params.weakTopics && params.weakTopics.length > 0
+      ? `Prioritize and test weak topics from past attempts: ${params.weakTopics.join(', ')}.`
+      : '';
+  const careerHint = params.confirmedCareerTitle
+    ? `Align scenarios with target career "${params.confirmedCareerTitle}".`
+    : '';
+
   const systemInstruction = `You design accurate, realistic educational assessment questions for SkillMirror.
 RULES:
-1. Tailor questions strictly to the exact skill "${params.skillName}" (${params.category}) and student background (${params.profile?.degree || 'Student'} - ${params.profile?.department || 'General'}).
-2. Target difficulty matching self-declared level ${params.selfDeclaredLevel}/5 (0 or 1 = Foundational, 2-3 = Intermediate, 4-5 = Advanced).
+1. Tailor questions strictly to the exact skill "${params.skillName}" (${params.category}) and student background (${params.profile?.degree || 'Student'} - ${params.profile?.department || 'General'} - ${params.profile?.academicYear || 'Student'}).
+2. Target ${targetDiff} difficulty (self-declared level ${params.selfDeclaredLevel}/5). ${weakHint} ${careerHint}
 3. For non-coding skills (e.g., Communication, Design, Finance), use realistic workplace/academic scenarios instead of code snippets.
 4. Every MCQ/scenario MUST have 4 distinct options and exactly 1 clear correctIndex (0..3).
 5. Return valid JSON matching the schema.`;
 
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   try {
-    const reqPromise = ai.interactions.create({
-      model: 'gemini-4-hydrogen',
-      system_instruction: systemInstruction,
-      input: `Generate 4 high-quality assessment questions for skill "${params.skillName}" in category "${params.category}".`,
-      generation_config: { thinking_level: 'low' },
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            questions: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  type: { type: 'string', enum: ['mcq', 'scenario', 'code_analysis'] },
-                  topic: { type: 'string' },
-                  difficulty: { type: 'string', enum: ['Foundational', 'Intermediate', 'Advanced'] },
-                  prompt: { type: 'string' },
-                  codeSnippet: { type: 'string' },
-                  options: { type: 'array', items: { type: 'string' } },
-                  correctIndex: { type: 'integer' },
-                  explanation: { type: 'string' },
+    const { interaction: res } = await runGeminiInteractionWithFallback({
+      ai,
+      timeoutMs: 20000,
+      buildRequest: (model, isFallbackModel) => ({
+        model,
+        system_instruction: systemInstruction,
+        input: `Generate 4 high-quality assessment questions for skill "${params.skillName}" in category "${params.category}".`,
+        generation_config: { thinking_level: isFallbackModel ? 'minimal' : 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              questions: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    type: { type: 'string', enum: ['mcq', 'scenario', 'code_analysis'] },
+                    topic: { type: 'string' },
+                    difficulty: { type: 'string', enum: ['Foundational', 'Intermediate', 'Advanced'] },
+                    prompt: { type: 'string' },
+                    codeSnippet: { type: 'string' },
+                    options: { type: 'array', items: { type: 'string' } },
+                    correctIndex: { type: 'integer' },
+                    explanation: { type: 'string' },
+                  },
+                  required: ['type', 'topic', 'difficulty', 'prompt', 'options', 'correctIndex', 'explanation'],
                 },
-                required: ['type', 'topic', 'difficulty', 'prompt', 'options', 'correctIndex', 'explanation'],
               },
             },
+            required: ['questions'],
           },
-          required: ['questions'],
         },
-      },
+      }),
     });
 
-    const timeoutPromise = new Promise<never>((_r, reject) => {
-      timeoutHandle = setTimeout(() => reject(new Error('Gemini question timeout')), 12000);
-    });
-
-    const res = await Promise.race([reqPromise, timeoutPromise]);
     const raw = res.output_text?.trim();
     if (!raw) return null;
     const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
@@ -247,8 +249,6 @@ RULES:
       err instanceof Error ? err.message : String(err),
     );
     return null;
-  } finally {
-    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
   }
 }
 
@@ -259,30 +259,28 @@ async function tryExplainReportWithGemini(
   const ai = getGeminiClient();
   if (!ai) return null;
 
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   try {
-    const reqPromise = ai.interactions.create({
-      model: 'gemini-4-hydrogen',
-      system_instruction:
-        'You are SkillMirror’s supportive academic advisor. Write a brief 2-3 sentence summary interpreting the student’s verified assessment numbers. Never change or invent scores, levels, or job promises.',
-      input: JSON.stringify({
-        skill: report.skillName,
-        percentage: report.percentage,
-        assessedLevel: report.assessedLevel,
-        selfDeclaredLevel: report.selfDeclaredLevel,
-        strengths: report.strengths,
-        weaknesses: report.weaknesses,
-        studentBranch: profile?.department || 'Engineering',
+    const { interaction: res } = await runGeminiInteractionWithFallback({
+      ai,
+      timeoutMs: 9000,
+      buildRequest: (model, isFallbackModel) => ({
+        model,
+        system_instruction:
+          'You are SkillMirror’s supportive academic advisor. Write a brief 2-3 sentence summary interpreting the student’s verified assessment numbers. Never change or invent scores, levels, or job promises.',
+        input: JSON.stringify({
+          skill: report.skillName,
+          percentage: report.percentage,
+          assessedLevel: report.assessedLevel,
+          selfDeclaredLevel: report.selfDeclaredLevel,
+          strengths: report.strengths,
+          weaknesses: report.weaknesses,
+          studentBranch: profile?.department || 'Engineering',
+        }),
+        generation_config: { thinking_level: isFallbackModel ? 'minimal' : 'low' },
+        store: false,
       }),
-      generation_config: { thinking_level: 'low' },
-      store: false,
     });
 
-    const timeoutPromise = new Promise<never>((_r, reject) => {
-      timeoutHandle = setTimeout(() => reject(new Error('Gemini explanation timeout')), 9000);
-    });
-
-    const res = await Promise.race([reqPromise, timeoutPromise]);
     const text = res.output_text?.trim();
     return text ? text.slice(0, 1500) : null;
   } catch (err) {
@@ -291,8 +289,6 @@ async function tryExplainReportWithGemini(
       err instanceof Error ? err.message : String(err),
     );
     return null;
-  } finally {
-    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
   }
 }
 
@@ -308,6 +304,8 @@ export interface StartAssessmentInput {
   evidenceLevel?: ProficiencyLevel | null;
   mappedCatalogSkillId?: string | null;
   profile?: StudentProfile | null;
+  previousReports?: IndividualAssessmentReport[];
+  confirmedCareerTitle?: string | null;
 }
 
 export interface StartAssessmentResult {
@@ -324,31 +322,60 @@ export interface StartAssessmentResult {
   questions: AssessmentQuestion[];
   serverToken: string;
   generationSource: 'deterministic' | 'gemini-assisted';
+  adaptiveContext?: string;
 }
 
 export async function startAssessmentSession(
   input: StartAssessmentInput,
 ): Promise<StartAssessmentResult> {
   const attemptId = `att-${crypto.randomUUID().slice(0, 12)}`;
-  const attemptNumber = Math.max(1, input.attemptNumber ?? 1);
+  const adaptive = computeAdaptiveAssessmentContext({
+    skillId: input.skillId,
+    skillName: input.skillName,
+    profile: input.profile ?? null,
+    previousReports: input.previousReports ?? [],
+    confirmedCareerTitle: input.confirmedCareerTitle ?? null,
+    selfDeclaredLevel: input.selfDeclaredLevel ?? 0,
+  });
+  const attemptNumber = Math.max(adaptive.attemptNumber, input.attemptNumber ?? 1);
   const selfDeclaredLevel = (input.selfDeclaredLevel ?? 0) as ProficiencyLevel;
+  const effectiveSeedLevel: ProficiencyLevel =
+    adaptive.recommendedDifficulty === 'Advanced'
+      ? Math.max(selfDeclaredLevel, 4) as ProficiencyLevel
+      : adaptive.recommendedDifficulty === 'Intermediate'
+        ? Math.max(selfDeclaredLevel, 2) as ProficiencyLevel
+        : selfDeclaredLevel;
   const evidenceLevel = input.evidenceLevel ?? null;
 
   let questionsWithKeys: AssessmentQuestionWithKey[];
   let generationSource: 'deterministic' | 'gemini-assisted' = 'deterministic';
+  let adaptiveContext: string;
 
   if (input.mode === 'fresher') {
     questionsWithKeys = buildFresherDiscoveryQuestions(input.profile ?? null);
+    adaptiveContext = `Zero-prerequisite Fresher Discovery calibrated for ${input.profile?.department || 'Engineering'} (${input.profile?.academicYear || 'First Year'}). No prior coding knowledge assumed.`;
   } else {
+    adaptiveContext = adaptive.adaptiveSummary;
     const bankFallback = buildDeterministicSkillQuestions(
       input.skillId,
       input.skillName,
       input.category,
-      selfDeclaredLevel,
+      effectiveSeedLevel,
       input.mappedCatalogSkillId ?? null,
     );
 
-    // Enrich custom/emerging skills (without a curated 5-question domain bank) via Gemini when API key is configured
+    // Prioritize previously weak topics first in deterministic bank if repeat attempt
+    if (adaptive.weakTopics.length > 0) {
+      const weakSet = new Set(adaptive.weakTopics.map((t) => t.toLowerCase()));
+      bankFallback.sort((a, b) => {
+        if (a.type === 'written_rubric' && b.type !== 'written_rubric') return 1;
+        if (b.type === 'written_rubric' && a.type !== 'written_rubric') return -1;
+        const aWeak = weakSet.has(a.topic.toLowerCase()) ? 0 : 1;
+        const bWeak = weakSet.has(b.topic.toLowerCase()) ? 0 : 1;
+        return aWeak - bWeak;
+      });
+    }
+
     const hasSeedBank = hasDomainQuestionBank(
       input.skillId,
       input.mappedCatalogSkillId ?? null,
@@ -358,6 +385,9 @@ export async function startAssessmentSession(
         skillName: input.skillName,
         category: input.category,
         selfDeclaredLevel,
+        recommendedDifficulty: adaptive.recommendedDifficulty,
+        weakTopics: adaptive.weakTopics,
+        confirmedCareerTitle: input.confirmedCareerTitle ?? null,
         profile: input.profile ?? null,
       });
       if (aiQs && aiQs.length >= 3) {
@@ -410,6 +440,7 @@ export async function startAssessmentSession(
     questions: stripQuestionKeys(questionsWithKeys),
     serverToken,
     generationSource,
+    adaptiveContext,
   };
 }
 

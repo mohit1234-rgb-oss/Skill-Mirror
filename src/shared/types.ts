@@ -254,12 +254,32 @@ export interface SkillGapReport {
   summary: string;
 }
 
+export type RoadmapPhase =
+  | 'Foundations'
+  | 'Core Technical Skills'
+  | 'Practical Projects'
+  | 'Portfolio'
+  | 'ATS Resume'
+  | 'Mock Interviews'
+  | 'Job Preparation';
+
+export const ROADMAP_PHASES: RoadmapPhase[] = [
+  'Foundations',
+  'Core Technical Skills',
+  'Practical Projects',
+  'Portfolio',
+  'ATS Resume',
+  'Mock Interviews',
+  'Job Preparation',
+];
+
 export interface StudyTask {
   id: string;
   planId: string;
   title: string;
   skillId: string;
   skillName: string;
+  phase?: RoadmapPhase;
   weekNumber: number;
   dayLabel: string;
   estimatedHours: number;
@@ -299,7 +319,12 @@ export interface ProgressEvent {
     | 'resource_completed'
     | 'plan_created'
     | 'assessment_completed'
-    | 'fresher_completed';
+    | 'fresher_completed'
+    | 'career_confirmed'
+    | 'blueprint_completed'
+    | 'job_tracked'
+    | 'interview_completed'
+    | 'coach_applied';
   title: string;
   skillId: string | null;
   hoursLogged: number;
@@ -568,5 +593,275 @@ export interface OptionalSectionTemplateMeta {
   tagsPlaceholder: string;
   supportsAttachment?: boolean;
   supportsMultiple?: boolean;
+}
+
+// -----------------------------------------------------------------------------
+// Career Confirmation, Live Industry Intelligence & Skill Radar Types
+// -----------------------------------------------------------------------------
+
+export interface CareerChangeRecord {
+  careerId: string;
+  careerTitle: string;
+  confirmedAt: string;
+}
+
+export interface CareerPreferences {
+  id: string;
+  userId: string;
+  selectedCareerId: string;
+  selectedCareerTitle: string;
+  confirmedAt: string;
+  shortlistedCareerIds: string[];
+  careerChangeHistory: CareerChangeRecord[];
+  portfolioTagline: string;
+  portfolioPublicVisible: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IndustrySourceCitation {
+  title: string;
+  url: string;
+}
+
+export interface IndustryIntelligenceReport {
+  careerId: string;
+  careerTitle: string;
+  locationScope: string;
+  summary: string;
+  coreIndustrySkills: string[];
+  emergingSkills: string[];
+  employerExpectations: string[];
+  qualificationsAndPrereqs: string[];
+  careerStages: string[];
+  sources: IndustrySourceCitation[];
+  sourceMode: 'live-search' | 'cached' | 'unavailable-no-key' | 'unavailable-quota' | 'unavailable-error';
+  lastVerifiedAt: string;
+  disclaimer: string;
+}
+
+export interface IndustrySkillRadarItem {
+  skillName: string;
+  category: string;
+  studentAssessedLevel: ProficiencyLevel;
+  studentAssessed: boolean;
+  targetRequirementLevel: number;
+  importance: 'Core' | 'Important' | 'Emerging' | 'JD-Specific';
+  status: 'Strength' | 'Needs Improvement' | 'Missing / Unassessed' | 'Emerging';
+  priorityScore: number;
+  whyItMatters: string;
+  recommendedAction: string;
+}
+
+export interface IndustrySkillRadarReport {
+  careerId: string;
+  careerTitle: string;
+  overallIndustryReadiness: number;
+  jdCoverageScore: number | null;
+  strengths: IndustrySkillRadarItem[];
+  needsImprovement: IndustrySkillRadarItem[];
+  missingOrUnassessed: IndustrySkillRadarItem[];
+  emergingSkills: IndustrySkillRadarItem[];
+  learningPriorities: IndustrySkillRadarItem[];
+  summary: string;
+  lastVerifiedAt: string;
+}
+
+// -----------------------------------------------------------------------------
+// Personal Learning Coach, Project Builder & Portfolio Types
+// -----------------------------------------------------------------------------
+
+export interface CoachProposedTaskChange {
+  action: 'add' | 'reprioritize' | 'reschedule';
+  taskId?: string;
+  title: string;
+  skillId: string;
+  skillName: string;
+  phase?: RoadmapPhase;
+  weekNumber: number;
+  dayLabel: string;
+  estimatedHours: number;
+  priority: 'High' | 'Medium' | 'Low';
+  reason: string;
+}
+
+export interface CoachRevisionSuggestion {
+  analysisSummary: string;
+  pacingStatus: 'on_track' | 'behind' | 'ahead' | 'no_plan';
+  adherenceScore: number;
+  overdueCount: number;
+  weakSkillFocus: string[];
+  recommendations: string[];
+  proposedChanges: CoachProposedTaskChange[];
+}
+
+export type ProjectDifficulty = 'Foundational' | 'Intermediate' | 'Portfolio-Grade';
+
+export interface ProjectMilestone {
+  id: string;
+  title: string;
+  deliverable: string;
+  completed: boolean;
+}
+
+export interface ProjectBlueprint {
+  id: string;
+  userId: string;
+  careerId: string;
+  careerTitle: string;
+  title: string;
+  problemStatement: string;
+  targetSkills: string[];
+  recommendedStack: string[];
+  milestones: ProjectMilestone[];
+  expectedOutcomes: string[];
+  difficulty: ProjectDifficulty;
+  status: 'planned' | 'in_progress' | 'completed';
+  linkedProjectId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// -----------------------------------------------------------------------------
+// Live Jobs & Application Tracker Types
+// -----------------------------------------------------------------------------
+
+export type JobApplicationStatus =
+  | 'Saved'
+  | 'Applied'
+  | 'Assessment'
+  | 'Interview'
+  | 'Offer'
+  | 'Rejected';
+
+export interface JobApplication {
+  id: string;
+  userId: string;
+  externalJobId: string;
+  employer: string;
+  roleTitle: string;
+  location: string;
+  jobType: string;
+  applyUrl: string;
+  sourceName: string;
+  careerId: string;
+  status: JobApplicationStatus;
+  deadline: string;
+  lastVerifiedAt: string;
+  notes: string;
+  appliedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LiveJobListing {
+  id: string;
+  employer: string;
+  roleTitle: string;
+  location: string;
+  jobType: string;
+  applyUrl: string;
+  sourceName: string;
+  postedAt: string;
+  expiresAt: string;
+  isExpired: boolean;
+  lastVerifiedAt: string;
+  descriptionExcerpt: string;
+  requiredSkills: string[];
+  matchedSkills: string[];
+  missingSkills: string[];
+  matchScore: number;
+  eligibilityNote: string;
+  isDirectEmployer: boolean;
+}
+
+// -----------------------------------------------------------------------------
+// ATS Resume Builder & Adaptive Mock Interview Types
+// -----------------------------------------------------------------------------
+
+export interface ResumeExperienceEntry {
+  id: string;
+  title: string;
+  organization: string;
+  period: string;
+  bullets: string[];
+}
+
+export interface StudentResume {
+  id: string;
+  userId: string;
+  title: string;
+  targetCareerId: string;
+  headline: string;
+  summary: string;
+  skillsList: string[];
+  projectIds: string[];
+  certIds: string[];
+  includedOptionalSectionIds: string[];
+  experienceEntries: ResumeExperienceEntry[];
+  educationSummary: string;
+  customNotes: string;
+  coverLetterDraft: string;
+  lastTargetJd: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AtsResumeAudit {
+  keywordMatchScore: number;
+  matchedKeywords: string[];
+  missingKeywords: string[];
+  suggestions: string[];
+  strengths: string[];
+}
+
+export interface MockInterviewQuestion {
+  id: string;
+  type: 'technical' | 'behavioral' | 'scenario' | 'system_design';
+  topic: string;
+  skillFocus: string;
+  difficulty: 'Foundational' | 'Intermediate' | 'Advanced';
+  prompt: string;
+  rubricCriteria: string[];
+}
+
+export interface MockInterviewResponse {
+  questionId: string;
+  answer: string;
+}
+
+export interface MockInterviewRubricItem {
+  topic: string;
+  score: number;
+  maxScore: number;
+  feedback: string;
+}
+
+export interface MockInterviewSession {
+  id: string;
+  userId: string;
+  careerId: string;
+  careerTitle: string;
+  focusSkills: string[];
+  targetJdExcerpt: string;
+  status: 'in_progress' | 'completed';
+  questions: MockInterviewQuestion[];
+  responses: MockInterviewResponse[];
+  overallScore: number | null;
+  rubricBreakdown: MockInterviewRubricItem[];
+  strengths: string[];
+  improvements: string[];
+  drillPlan: string[];
+  generationSource: 'deterministic' | 'gemini-assisted';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UnifiedAiProposedAction {
+  id: string;
+  type: 'switch_career' | 'revise_study_plan' | 'create_project_blueprint' | 'update_career_goal';
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
 }
 

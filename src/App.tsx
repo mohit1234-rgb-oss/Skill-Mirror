@@ -6,9 +6,13 @@ import { AppProvider } from './context/AppContext.tsx';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage.tsx';
 import { AssessmentsPage } from './pages/app/AssessmentsPage.tsx';
 import { AssistantPage } from './pages/app/AssistantPage.tsx';
+import { CareerPrepPage } from './pages/app/CareerPrepPage.tsx';
 import { DashboardPage } from './pages/app/DashboardPage.tsx';
+import { IndustryRadarPage } from './pages/app/IndustryRadarPage.tsx';
+import { JobsPage } from './pages/app/JobsPage.tsx';
 import { MatchingPage } from './pages/app/MatchingPage.tsx';
 import { OnboardingPage } from './pages/app/OnboardingPage.tsx';
+import { PortfolioPage } from './pages/app/PortfolioPage.tsx';
 import { ProfileSkillsPage } from './pages/app/ProfileSkillsPage.tsx';
 import { ProgressPage } from './pages/app/ProgressPage.tsx';
 import { ResourcesPage } from './pages/app/ResourcesPage.tsx';
@@ -132,6 +136,38 @@ export default function App() {
               element={
                 <ProtectedRoute>
                   <ProgressPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/app/industry-radar"
+              element={
+                <ProtectedRoute>
+                  <IndustryRadarPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/app/portfolio"
+              element={
+                <ProtectedRoute>
+                  <PortfolioPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/app/jobs"
+              element={
+                <ProtectedRoute>
+                  <JobsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/app/career-prep"
+              element={
+                <ProtectedRoute>
+                  <CareerPrepPage />
                 </ProtectedRoute>
               }
             />

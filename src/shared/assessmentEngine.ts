@@ -512,4 +512,89 @@ export function buildConsolidatedSkillOverview(
   };
 }
 
+export interface AdaptiveAssessmentContext {
+  attemptNumber: number;
+  priorAveragePercentage: number | null;
+  lastPercentage: number | null;
+  weakTopics: string[];
+  strongTopics: string[];
+  recommendedDifficulty: 'Foundational' | 'Intermediate' | 'Advanced';
+  adaptiveSummary: string;
+}
+
+export function computeAdaptiveAssessmentContext(params: {
+  skillId: string;
+  skillName: string;
+  profile: StudentProfile | null;
+  previousReports: IndividualAssessmentReport[];
+  confirmedCareerTitle?: string | null;
+  selfDeclaredLevel?: ProficiencyLevel;
+}): AdaptiveAssessmentContext {
+  const { skillId, skillName, profile, previousReports, confirmedCareerTitle, selfDeclaredLevel = 0 } = params;
+  const skillReports = previousReports
+    .filter((r) => r.mode === 'skill' && r.skillId === skillId)
+    .sort((a, b) => b.completedAt.localeCompare(a.completedAt));
+
+  const attemptNumber = skillReports.length + 1;
+  const latest = skillReports[0] ?? null;
+  const priorAveragePercentage =
+    skillReports.length > 0
+      ? Math.round(skillReports.reduce((sum, r) => sum + r.percentage, 0) / skillReports.length)
+      : null;
+
+  const weakTopicSet = new Set<string>();
+  const strongTopicSet = new Set<string>();
+  for (const r of skillReports.slice(0, 3)) {
+    for (const tb of r.topicBreakdown) {
+      if (tb.status === 'Gap' || tb.status === 'Developing') {
+        weakTopicSet.add(tb.topic);
+      } else if (tb.status === 'Strong') {
+        strongTopicSet.add(tb.topic);
+      }
+    }
+  }
+  const weakTopics = Array.from(weakTopicSet).slice(0, 4);
+  const strongTopics = Array.from(strongTopicSet).slice(0, 4);
+
+  let recommendedDifficulty: AdaptiveAssessmentContext['recommendedDifficulty'] = 'Foundational';
+  if (latest) {
+    if (latest.percentage >= 80) recommendedDifficulty = 'Advanced';
+    else if (latest.percentage >= 50) recommendedDifficulty = 'Intermediate';
+    else recommendedDifficulty = 'Foundational';
+  } else if (selfDeclaredLevel >= 4) {
+    recommendedDifficulty = 'Advanced';
+  } else if (selfDeclaredLevel >= 2) {
+    recommendedDifficulty = 'Intermediate';
+  }
+
+  const academicBadge = [profile?.department, profile?.academicYear].filter(Boolean).join(', ');
+  const parts: string[] = [];
+  if (latest) {
+    parts.push(
+      `Attempt #${attemptNumber} for ${skillName} (last score: ${latest.percentage}%, target difficulty: ${recommendedDifficulty}).`,
+    );
+    if (weakTopics.length > 0) {
+      parts.push(`Prioritizing previously weak areas: ${weakTopics.slice(0, 3).join(', ')}.`);
+    }
+  } else {
+    parts.push(
+      `Baseline personalized check for ${skillName} calibrated to ${recommendedDifficulty} level${academicBadge ? ` (${academicBadge})` : ''}.`,
+    );
+  }
+  if (confirmedCareerTitle) {
+    parts.push(`Aligned with your target role: ${confirmedCareerTitle}.`);
+  }
+
+  return {
+    attemptNumber,
+    priorAveragePercentage,
+    lastPercentage: latest?.percentage ?? null,
+    weakTopics,
+    strongTopics,
+    recommendedDifficulty,
+    adaptiveSummary: parts.join(' '),
+  };
+}
+
 export { buildDeterministicSkillQuestions, buildFresherDiscoveryQuestions };
+

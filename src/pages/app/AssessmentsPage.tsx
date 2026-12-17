@@ -26,7 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '../../components/AppShell.tsx';
-import { useApp } from '../../context/AppContext.tsx';
+import { useApp, type StartableAssessmentAttempt } from '../../context/AppContext.tsx';
 import {
   inferSkillCategory,
   levelToSelfDeclaredTag,
@@ -130,7 +130,7 @@ export function AssessmentsPage() {
   }, [catalogSkills, paramSkill, studentSkills]);
 
   // Active timed runner state
-  const [activeAttempt, setActiveAttempt] = useState<SkillAssessmentAttempt | null>(null);
+  const [activeAttempt, setActiveAttempt] = useState<StartableAssessmentAttempt | null>(null);
   const [currentQuestionIdx, setCurrentQuestionIdx] = useState(0);
   const [answersMap, setAnswersMap] = useState<Record<string, AssessmentDraftAnswer>>({});
   const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
@@ -205,7 +205,7 @@ export function AssessmentsPage() {
     return Object.values(map);
   }
 
-  function hydrateRunner(attempt: SkillAssessmentAttempt) {
+  function hydrateRunner(attempt: StartableAssessmentAttempt) {
     const initialMap: Record<string, AssessmentDraftAnswer> = {};
     for (const q of attempt.questions) {
       const existing = attempt.answers.find((a) => a.questionId === q.id);
@@ -518,6 +518,13 @@ export function AssessmentsPage() {
           {runnerError && (
             <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs">
               {runnerError}
+            </div>
+          )}
+
+          {activeAttempt.adaptiveContext && (
+            <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 text-xs text-indigo-950 space-y-1">
+              <p className="font-semibold">Personalized Assessment Calibration</p>
+              <p className="leading-relaxed">{activeAttempt.adaptiveContext.adaptiveSummary}</p>
             </div>
           )}
 

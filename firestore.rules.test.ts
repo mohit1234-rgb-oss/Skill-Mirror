@@ -23,7 +23,7 @@ test('firestore.rules covers every collection in firebase-blueprint.json', () =>
     firestore: Record<string, unknown>;
   };
   const paths = Object.keys(blueprint.firestore);
-  assert.ok(paths.length >= 17);
+  assert.ok(paths.length >= 22);
   for (const colPath of paths) {
     const segment = colPath.split('/').filter((s) => !s.startsWith('{')).pop()!;
     assert.ok(
@@ -32,3 +32,13 @@ test('firestore.rules covers every collection in firebase-blueprint.json', () =>
     );
   }
 });
+
+test('firestore.rules validates careerPreferences, projectBlueprints, jobApplications, resumes, and mockInterviews cleanly', () => {
+  assert.match(rulesText, /function isValidCareerPreferences\(data, userId, prefId\)/);
+  assert.match(rulesText, /function isValidProjectBlueprint\(data, userId, blueprintId\)/);
+  assert.match(rulesText, /function isValidJobApplication\(data, userId, appId\)/);
+  assert.match(rulesText, /function isValidStudentResume\(data, userId, resumeId\)/);
+  assert.match(rulesText, /function isValidMockInterview\(data, userId, interviewId\)/);
+  assert.match(rulesText, /prefId == 'main'/);
+});
+

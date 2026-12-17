@@ -4,15 +4,19 @@ import { sendEmailVerification } from 'firebase/auth';
 import {
   BarChart3,
   BookOpen,
+  BriefcaseBusiness,
   CalendarCheck,
   ClipboardCheck,
   Compass,
+  FileCheck2,
+  FolderKanban,
   GitCompare,
   LayoutDashboard,
   LogOut,
   MailCheck,
   Menu,
   MessageSquareText,
+  Radar,
   ShieldCheck,
   SlidersHorizontal,
   UserCircle,
@@ -43,9 +47,13 @@ export function AppShell({ title, breadcrumb, actions, children }: AppShellProps
     { to: '/app/assessments', label: 'Skill Assessments', icon: ClipboardCheck },
     { to: '/app/careers', label: 'Career Catalogue', icon: Compass },
     { to: '/app/matching', label: 'Career Matching', icon: GitCompare },
+    { to: '/app/industry-radar', label: 'Industry Radar', icon: Radar },
     { to: '/app/skill-gap', label: 'Skill-Gap Analysis', icon: SlidersHorizontal },
     { to: '/app/resources', label: 'Resource Library', icon: BookOpen },
     { to: '/app/study-planner', label: 'Study Planner', icon: CalendarCheck },
+    { to: '/app/portfolio', label: 'Portfolio & Projects', icon: FolderKanban },
+    { to: '/app/jobs', label: 'Live Jobs Hub', icon: BriefcaseBusiness },
+    { to: '/app/career-prep', label: 'Resume & Interviews', icon: FileCheck2 },
     { to: '/app/progress', label: 'Progress Tracking', icon: BarChart3 },
     { to: '/app/assistant', label: 'AI Career Assistant', icon: MessageSquareText },
   ];
@@ -103,7 +111,7 @@ export function AppShell({ title, breadcrumb, actions, children }: AppShellProps
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-[#0f1b33] text-slate-200 border-r border-slate-800">
+      <aside className="hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen w-64 shrink-0 bg-[#0f1b33] text-slate-200 border-r border-slate-800">
         <div className="h-16 px-5 flex items-center justify-between border-b border-slate-800/80">
           <Link
             to="/"

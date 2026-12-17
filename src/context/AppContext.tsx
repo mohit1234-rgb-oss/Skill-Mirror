@@ -19,8 +19,14 @@ import {
   addStudentProjectDoc,
   addStudyTaskDoc,
   createGeneratedStudyPlanDoc,
+  createJobApplicationDoc,
+  createMockInterviewSessionDoc,
+  createProjectBlueprintDoc,
   deleteAllUserFirestoreData,
+  deleteJobApplicationDoc,
+  deleteMockInterviewSessionDoc,
   deleteOptionalProfileSectionDoc,
+  deleteProjectBlueprintDoc,
   deleteStudentCertificationDoc,
   deleteStudentProjectDoc,
   deleteStudentSkillDoc,
@@ -28,28 +34,35 @@ import {
   deleteStudyTaskDoc,
   discardAssessmentAttemptDoc,
   ensureUserAccountAndProfile,
+  finalizeMockInterviewSessionDoc,
   finalizeSubmittedAssessmentDocs,
   loadPublicCatalog,
   loadUserWorkspaceData,
+  logUserProgressEventDoc,
+  saveCareerPreferencesDoc,
   saveOptionalProfileSectionDoc,
   saveRecommendationSnapshotDoc,
   saveSkillGapAssessmentDoc,
   saveStartedAssessmentAttemptDoc,
   saveStudentProfileDoc,
+  saveStudentResumeDoc,
   syncAllSkillsEvidenceDocs,
   toggleResourceBookmarkDoc,
   toggleResourceCompletedDoc,
   toggleSavedCareerDoc,
   updateAssessmentDraftAnswersDoc,
   updateFresherAdoptionDoc,
+  updateJobApplicationDoc,
   updateOptionalProfileSectionVisibilityDoc,
+  updateProjectBlueprintDoc,
   updateStudyPlanStatusDoc,
   updateStudyTaskDoc,
   upsertStudentSkillDoc,
 } from '../lib/firestoreService.ts';
 import { validateAttachmentUploadInput } from '../shared/profileValidation.ts';
-import { buildConsolidatedSkillOverview } from '../shared/assessmentEngine.ts';
+import { type AdaptiveAssessmentContext, buildConsolidatedSkillOverview } from '../shared/assessmentEngine.ts';
 import { calculateProfileCompletion, rankCareersForStudent } from '../shared/matching.ts';
+import { generateCareerProjectBlueprint } from '../shared/projectBuilder.ts';
 import { analyzeSkillGaps } from '../shared/skillGap.ts';
 import { levelToSelfDeclaredTag, matchCatalogSkillExactOrAlias, normalizeSkillSlug } from '../shared/skillHelpers.ts';
 import { buildPersonalizedStudyPlan, computeProgressAnalytics } from '../shared/studyPlanner.ts';
@@ -59,17 +72,27 @@ import type {
   AuthUser,
   Career,
   CareerMatchResult,
+  CareerPreferences,
+  CoachRevisionSuggestion,
   ConsolidatedSkillOverview,
   FresherAssessmentReport,
   IndividualAssessmentReport,
+  IndustryIntelligenceReport,
+  JobApplication,
   LearningResource,
+  LiveJobListing,
+  MockInterviewResponse,
+  MockInterviewSession,
   OptionalProfileSection,
   OptionalProfileTemplateKey,
   ProficiencyLevel,
   ProfileCompletionResult,
   ProgressAnalytics,
   ProgressEvent,
+  ProjectBlueprint,
+  ProjectDifficulty,
   RecommendedSkillSuggestion,
+  RoadmapPhase,
   SectionVisibility,
   SelfDeclaredTag,
   SkillAssessmentAttempt,
@@ -78,10 +101,36 @@ import type {
   StudentCertification,
   StudentProfile,
   StudentProject,
+  StudentResume,
   StudentSkill,
   StudyPlan,
   StudyTask,
+  UnifiedAiProposedAction,
 } from '../shared/types.ts';
+
+export type AssistantGuidanceMode =
+  | 'career-explain'
+  | 'gap-roadmap'
+  | 'concept-tutor'
+  | 'project-ideas'
+  | 'plan-review'
+  | 'general';
+
+export interface AssistantResponsePayload {
+  mode: 'gemini' | 'deterministic-fallback';
+  modelUsed: string;
+  summary: string;
+  keyInsights: string[];
+  nextSteps: string[];
+  projectIdeas: string[];
+  conceptBreakdown: string;
+  proposedAction?: UnifiedAiProposedAction | null;
+  disclaimer: string;
+}
+
+export type StartableAssessmentAttempt = SkillAssessmentAttempt & {
+  adaptiveContext?: AdaptiveAssessmentContext;
+};
 
 export interface RecommendationSnapshot {
   id: string;
@@ -106,6 +155,12 @@ export interface WorkspaceState {
   assessmentReports: IndividualAssessmentReport[];
   fresherAssessments: FresherAssessmentReport[];
   optionalSections: OptionalProfileSection[];
+  careerPreferences: CareerPreferences | null;
+  confirmedCareer: Career | null;
+  projectBlueprints: ProjectBlueprint[];
+  jobApplications: JobApplication[];
+  resumes: StudentResume[];
+  mockInterviews: MockInterviewSession[];
   consolidatedOverview: ConsolidatedSkillOverview;
   matches: CareerMatchResult[];
   profileCompletion: ProfileCompletionResult;
@@ -226,6 +281,7 @@ interface AppContextValue {
       title: string;
       skillId: string;
       skillName: string;
+      phase?: RoadmapPhase;
       weekNumber: number;
       dayLabel: string;
       estimatedHours: number;
@@ -239,7 +295,7 @@ interface AppContextValue {
     patch: Partial<
       Pick<
         StudyTask,
-        'completed' | 'title' | 'priority' | 'targetDate' | 'estimatedHours' | 'weekNumber' | 'sortOrder'
+        'completed' | 'title' | 'priority' | 'targetDate' | 'estimatedHours' | 'weekNumber' | 'phase' | 'sortOrder'
       >
     >,
   ) => Promise<void>;
@@ -253,7 +309,7 @@ interface AppContextValue {
     selfDeclaredLevel?: ProficiencyLevel;
     evidenceLevel?: ProficiencyLevel | null;
     mappedCatalogSkillId?: string | null;
-  }) => Promise<SkillAssessmentAttempt>;
+  }) => Promise<StartableAssessmentAttempt>;
   saveAssessmentDraft: (attemptId: string, answers: AssessmentDraftAnswer[]) => Promise<void>;
   submitTimedAssessment: (input: {
     attempt: SkillAssessmentAttempt;
@@ -268,6 +324,64 @@ interface AppContextValue {
     acceptedSkills: RecommendedSkillSuggestion[];
     rejectedSkillIds: string[];
   }) => Promise<void>;
+  confirmTargetCareer: (careerId: string) => Promise<void>;
+  toggleShortlistCareer: (careerId: string) => Promise<void>;
+  updatePortfolioSettings: (input: {
+    portfolioTagline: string;
+    portfolioPublicVisible: boolean;
+  }) => Promise<void>;
+  fetchIndustryIntelligence: (input: {
+    careerId: string;
+    locationScope?: string;
+    forceRefresh?: boolean;
+  }) => Promise<IndustryIntelligenceReport>;
+  refreshLiveJobs: (input: {
+    query?: string;
+    jobTypeFilter?: 'all' | 'internship' | 'full-time' | 'remote';
+    targetCareerTitle?: string | null;
+  }) => Promise<{
+    jobs: LiveJobListing[];
+    sourceSummary: string[];
+    lastVerifiedAt: string;
+    sourceMode: 'live' | 'cached' | 'unavailable';
+    filteredExpiredCount: number;
+    deduplicatedCount: number;
+    notice: string | null;
+  }>;
+  requestCoachAnalysis: (planId?: string) => Promise<CoachRevisionSuggestion>;
+  applyCoachRevision: (planId: string, suggestion: CoachRevisionSuggestion) => Promise<void>;
+  createAndSaveBlueprint: (careerId: string, difficultyOverride?: ProjectDifficulty) => Promise<string>;
+  updateBlueprint: (blueprint: ProjectBlueprint) => Promise<void>;
+  removeBlueprint: (blueprintId: string) => Promise<void>;
+  promoteBlueprintToProject: (blueprint: ProjectBlueprint, repoUrl?: string) => Promise<void>;
+  trackJobApplication: (
+    input: Omit<JobApplication, 'id' | 'userId' | 'createdAt' | 'updatedAt'>,
+  ) => Promise<string>;
+  updateTrackedJobStatus: (
+    app: JobApplication,
+    patch: Partial<Pick<JobApplication, 'status' | 'deadline' | 'lastVerifiedAt' | 'notes' | 'appliedAt'>>,
+  ) => Promise<void>;
+  removeTrackedJob: (appId: string) => Promise<void>;
+  saveResume: (
+    input: Omit<StudentResume, 'userId' | 'createdAt' | 'updatedAt'>,
+  ) => Promise<string>;
+  startMockInterview: (input: {
+    careerId: string;
+    targetJdExcerpt?: string;
+    weakSkills?: string[];
+  }) => Promise<MockInterviewSession>;
+  submitMockInterviewEvaluation: (
+    session: MockInterviewSession,
+    responses: MockInterviewResponse[],
+  ) => Promise<MockInterviewSession>;
+  removeMockInterview: (sessionId: string) => Promise<void>;
+  askAiAssistant: (input: {
+    prompt: string;
+    assistantMode: AssistantGuidanceMode;
+    careerId?: string;
+    industryRadarSummary?: string | null;
+  }) => Promise<AssistantResponsePayload>;
+  applyAssistantProposedAction: (action: UnifiedAiProposedAction) => Promise<string>;
   deleteEntireAccount: (currentPassword?: string) => Promise<void>;
 }
 
@@ -362,6 +476,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           raw.certifications,
         );
 
+        const confirmedCareer =
+          raw.careerPreferences?.selectedCareerId
+            ? catalog.careers.find((c) => c.id === raw.careerPreferences?.selectedCareerId) ?? null
+            : null;
+
         setPublicCatalog({
           skills: catalog.skills,
           careers: catalog.careers,
@@ -369,6 +488,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
         setWorkspace({
           ...raw,
+          confirmedCareer,
           consolidatedOverview,
           matches,
           profileCompletion,
@@ -977,6 +1097,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         title: string;
         skillId: string;
         skillName: string;
+        phase?: RoadmapPhase;
         weekNumber: number;
         dayLabel: string;
         estimatedHours: number;
@@ -995,6 +1116,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         title: input.title,
         skillId: input.skillId,
         skillName: input.skillName,
+        phase: input.phase,
         weekNumber: input.weekNumber,
         dayLabel: input.dayLabel,
         estimatedHours: input.estimatedHours,
@@ -1014,7 +1136,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       patch: Partial<
         Pick<
           StudyTask,
-          'completed' | 'title' | 'priority' | 'targetDate' | 'estimatedHours' | 'weekNumber' | 'sortOrder'
+          'completed' | 'title' | 'priority' | 'targetDate' | 'estimatedHours' | 'weekNumber' | 'phase' | 'sortOrder'
         >
       >,
     ) => {
@@ -1044,7 +1166,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       selfDeclaredLevel?: ProficiencyLevel;
       evidenceLevel?: ProficiencyLevel | null;
       mappedCatalogSkillId?: string | null;
-    }): Promise<SkillAssessmentAttempt> => {
+    }): Promise<StartableAssessmentAttempt> => {
       if (!firebaseUser || !workspace) throw new Error('Authentication required.');
       const existingSkill =
         input.skillDocId
@@ -1054,6 +1176,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const priorAttempts = workspace.assessmentReports.filter(
         (r) => r.mode === input.mode && (input.mode === 'fresher' || r.skillId === input.skillId),
       ).length;
+
+      const previousReportsPayload = workspace.assessmentReports.slice(0, 20).map((r) => ({
+        id: r.id,
+        mode: r.mode,
+        skillId: r.skillId,
+        skillName: r.skillName,
+        attemptNumber: r.attemptNumber,
+        completedAt: r.completedAt,
+        percentage: r.percentage,
+        topicBreakdown: r.topicBreakdown.slice(0, 12),
+      }));
 
       const resp = await authFetch('/api/assessments/start', {
         method: 'POST',
@@ -1072,6 +1205,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           mappedCatalogSkillId:
             input.mappedCatalogSkillId ?? existingSkill?.mappedCatalogSkillId ?? null,
           profile: workspace.profile,
+          previousReports: previousReportsPayload,
+          confirmedCareerTitle: workspace.confirmedCareer?.title ?? null,
         }),
       });
       const json = await resp.json();
@@ -1115,6 +1250,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         serverToken: json.serverToken,
         reportId: null,
         updatedAt: new Date().toISOString(),
+        adaptiveContext: json.adaptiveContext ?? undefined,
       };
     },
     [assembleWorkspace, firebaseUser, workspace],
@@ -1245,6 +1381,579 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [assembleWorkspace, firebaseUser, workspace],
   );
 
+  const confirmTargetCareer = useCallback(
+    async (careerId: string) => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const career = workspace.catalog.careers.find((c) => c.id === careerId || c.slug === careerId);
+      if (!career) throw new Error('Selected career was not found in the catalog.');
+      const nowIso = new Date().toISOString();
+      const prev = workspace.careerPreferences;
+      const history = [
+        { careerId: career.id, careerTitle: career.title, confirmedAt: nowIso },
+        ...(prev?.careerChangeHistory ?? []).filter((h) => h.careerId !== career.id || h.confirmedAt !== nowIso),
+      ].slice(0, 20);
+
+      await saveCareerPreferencesDoc(
+        firebaseUser.uid,
+        {
+          selectedCareerId: career.id,
+          selectedCareerTitle: career.title,
+          confirmedAt: nowIso,
+          shortlistedCareerIds: prev?.shortlistedCareerIds ?? [],
+          careerChangeHistory: history,
+          portfolioTagline: prev?.portfolioTagline ?? '',
+          portfolioPublicVisible: prev?.portfolioPublicVisible ?? false,
+        },
+        true,
+      );
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser, workspace],
+  );
+
+  const toggleShortlistCareer = useCallback(
+    async (careerId: string) => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const prev = workspace.careerPreferences;
+      const current = prev?.shortlistedCareerIds ?? [];
+      const exists = current.includes(careerId);
+      const next = exists ? current.filter((id) => id !== careerId) : [...current, careerId].slice(0, 6);
+      await saveCareerPreferencesDoc(firebaseUser.uid, {
+        selectedCareerId: prev?.selectedCareerId ?? '',
+        selectedCareerTitle: prev?.selectedCareerTitle ?? '',
+        confirmedAt: prev?.confirmedAt ?? '',
+        shortlistedCareerIds: next,
+        careerChangeHistory: prev?.careerChangeHistory ?? [],
+        portfolioTagline: prev?.portfolioTagline ?? '',
+        portfolioPublicVisible: prev?.portfolioPublicVisible ?? false,
+      });
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser, workspace],
+  );
+
+  const updatePortfolioSettings = useCallback(
+    async (input: { portfolioTagline: string; portfolioPublicVisible: boolean }) => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const prev = workspace.careerPreferences;
+      await saveCareerPreferencesDoc(firebaseUser.uid, {
+        selectedCareerId: prev?.selectedCareerId ?? '',
+        selectedCareerTitle: prev?.selectedCareerTitle ?? '',
+        confirmedAt: prev?.confirmedAt ?? '',
+        shortlistedCareerIds: prev?.shortlistedCareerIds ?? [],
+        careerChangeHistory: prev?.careerChangeHistory ?? [],
+        portfolioTagline: input.portfolioTagline,
+        portfolioPublicVisible: input.portfolioPublicVisible,
+      });
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser, workspace],
+  );
+
+  const fetchIndustryIntelligence = useCallback(
+    async (input: {
+      careerId: string;
+      locationScope?: string;
+      forceRefresh?: boolean;
+    }): Promise<IndustryIntelligenceReport> => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const career = workspace.catalog.careers.find((c) => c.id === input.careerId || c.slug === input.careerId);
+      if (!career) throw new Error('Target career not found.');
+      const resp = await authFetch('/api/industry/intelligence', {
+        method: 'POST',
+        body: JSON.stringify({
+          careerId: career.id,
+          careerTitle: career.title,
+          careerCategory: career.category,
+          technologies: career.technologies.slice(0, 20),
+          locationScope: input.locationScope || 'Global / India Tech Hiring',
+          forceRefresh: Boolean(input.forceRefresh),
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json?.error || 'Unable to fetch industry intelligence.');
+      }
+      return json as IndustryIntelligenceReport;
+    },
+    [firebaseUser, workspace],
+  );
+
+  const refreshLiveJobs = useCallback(
+    async (input: {
+      query?: string;
+      jobTypeFilter?: 'all' | 'internship' | 'full-time' | 'remote';
+      targetCareerTitle?: string | null;
+    }) => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const resp = await authFetch('/api/jobs/live', {
+        method: 'POST',
+        body: JSON.stringify({
+          query: input.query ?? '',
+          jobTypeFilter: input.jobTypeFilter ?? 'all',
+          skills: workspace.skills.slice(0, 50),
+          skillsCatalog: workspace.catalog.skills.slice(0, 80),
+          targetCareerTitle: input.targetCareerTitle ?? workspace.confirmedCareer?.title ?? null,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json?.error || 'Unable to fetch live jobs.');
+      }
+      return {
+        jobs: Array.isArray(json?.listings) ? (json.listings as LiveJobListing[]) : [],
+        sourceSummary: Array.isArray(json?.feedSourcesUsed)
+          ? (json.feedSourcesUsed as string[])
+          : [],
+        lastVerifiedAt: typeof json?.fetchedAt === 'string' ? json.fetchedAt : new Date().toISOString(),
+        sourceMode:
+          json?.sourceMode === 'live' || json?.sourceMode === 'cached' ? json.sourceMode : 'unavailable',
+        filteredExpiredCount: Number(json?.filteredExpiredCount ?? 0),
+        deduplicatedCount: Number(json?.deduplicatedCount ?? 0),
+        notice: typeof json?.notice === 'string' ? json.notice : null,
+      };
+    },
+    [firebaseUser, workspace],
+  );
+
+  const requestCoachAnalysis = useCallback(
+    async (planId?: string): Promise<CoachRevisionSuggestion> => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const targetPlan =
+        (planId ? workspace.studyPlans.find((p) => p.id === planId) : null) ??
+        workspace.studyPlans.find((p) => p.status === 'active') ??
+        workspace.studyPlans[0] ??
+        null;
+
+      const resp = await authFetch('/api/coach/analyze', {
+        method: 'POST',
+        body: JSON.stringify({
+          activePlan: targetPlan,
+          reports: workspace.assessmentReports.slice(0, 20).map((r) => ({
+            id: r.id,
+            mode: r.mode,
+            skillId: r.skillId,
+            skillName: r.skillName,
+            attemptNumber: r.attemptNumber,
+            completedAt: r.completedAt,
+            percentage: r.percentage,
+            topicBreakdown: r.topicBreakdown.slice(0, 12),
+          })),
+          profile: workspace.profile,
+          todayIso: new Date().toISOString().slice(0, 10),
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json?.error || 'Unable to analyze study roadmap.');
+      }
+      return json as CoachRevisionSuggestion;
+    },
+    [firebaseUser, workspace],
+  );
+
+  const applyCoachRevision = useCallback(
+    async (planId: string, suggestion: CoachRevisionSuggestion) => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const plan = workspace.studyPlans.find((p) => p.id === planId);
+      if (!plan) throw new Error('Study plan not found.');
+      let nextSort = plan.tasks.reduce((m, t) => Math.max(m, t.sortOrder), 0) + 1;
+
+      for (const ch of suggestion.proposedChanges.slice(0, 6)) {
+        if (ch.action === 'reschedule' && ch.taskId) {
+          const existingTask = plan.tasks.find((t) => t.id === ch.taskId);
+          if (existingTask && !existingTask.completed) {
+            await updateStudyTaskDoc(firebaseUser.uid, existingTask, {
+              weekNumber: ch.weekNumber,
+              priority: ch.priority,
+            });
+          }
+        } else if (ch.action === 'add') {
+          const futureDate = new Date();
+          futureDate.setDate(futureDate.getDate() + Math.max(1, ch.weekNumber) * 7);
+          await addStudyTaskDoc(firebaseUser.uid, plan.id, {
+            title: ch.title,
+            skillId: ch.skillId || 'general',
+            skillName: ch.skillName || 'Core Skill',
+            phase: ch.phase ?? 'Core Technical Skills',
+            weekNumber: ch.weekNumber,
+            dayLabel: ch.dayLabel || 'Wed',
+            estimatedHours: ch.estimatedHours || 2,
+            priority: ch.priority || 'High',
+            targetDate: futureDate.toISOString().slice(0, 10),
+            resource: null,
+            sortOrder: nextSort++,
+          });
+        }
+      }
+
+      await logUserProgressEventDoc(firebaseUser.uid, {
+        eventType: 'coach_applied',
+        title: `Applied Learning Coach revision to ${plan.title}`,
+        hoursLogged: 0,
+      });
+
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser, workspace],
+  );
+
+  const createAndSaveBlueprint = useCallback(
+    async (careerId: string, difficultyOverride?: ProjectDifficulty): Promise<string> => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const career = workspace.catalog.careers.find((c) => c.id === careerId || c.slug === careerId);
+      if (!career) throw new Error('Target career not found.');
+      const gapReport = analyzeSkillGaps(
+        career,
+        workspace.skills,
+        workspace.catalog.skills,
+        workspace.catalog.resources,
+        workspace.profile,
+        workspace.projects,
+        workspace.certifications,
+      );
+      const rand =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().slice(0, 10)
+          : `${Date.now().toString(36)}`;
+      const draft = generateCareerProjectBlueprint({
+        blueprintId: `bp-${rand}`,
+        userId: firebaseUser.uid,
+        career,
+        profile: workspace.profile,
+        studentSkills: workspace.skills,
+        gapReport,
+        difficultyOverride,
+      });
+      const id = await createProjectBlueprintDoc(firebaseUser.uid, draft);
+      await assembleWorkspace(firebaseUser.uid);
+      return id;
+    },
+    [assembleWorkspace, firebaseUser, workspace],
+  );
+
+  const updateBlueprint = useCallback(
+    async (blueprint: ProjectBlueprint) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await updateProjectBlueprintDoc(firebaseUser.uid, blueprint);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const removeBlueprint = useCallback(
+    async (blueprintId: string) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await deleteProjectBlueprintDoc(firebaseUser.uid, blueprintId);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const promoteBlueprintToProject = useCallback(
+    async (blueprint: ProjectBlueprint, repoUrl = '') => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      await addStudentProjectDoc(firebaseUser.uid, {
+        title: blueprint.title,
+        description: `${blueprint.problemStatement} Milestones completed: ${blueprint.milestones.filter((m) => m.completed).length}/${blueprint.milestones.length}.`.slice(0, 600),
+        techStack: blueprint.recommendedStack.slice(0, 12),
+        role: `Builder (${blueprint.difficulty})`,
+        url: repoUrl,
+      });
+      const updatedBeforeLink = await loadUserWorkspaceData(firebaseUser.uid);
+      const newestProject = updatedBeforeLink.projects[0];
+      await updateProjectBlueprintDoc(firebaseUser.uid, {
+        ...blueprint,
+        status: 'completed',
+        linkedProjectId: newestProject?.id ?? blueprint.linkedProjectId ?? null,
+      });
+      await logUserProgressEventDoc(firebaseUser.uid, {
+        eventType: 'blueprint_completed',
+        title: `Completed project blueprint: ${blueprint.title}`,
+        hoursLogged: 2,
+      });
+      await syncAllSkillsEvidenceDocs(
+        firebaseUser.uid,
+        updatedBeforeLink.skills,
+        updatedBeforeLink.projects,
+        updatedBeforeLink.certifications,
+      );
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser, workspace],
+  );
+
+  const trackJobApplication = useCallback(
+    async (input: Omit<JobApplication, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      const id = await createJobApplicationDoc(firebaseUser.uid, input);
+      await assembleWorkspace(firebaseUser.uid);
+      return id;
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const updateTrackedJobStatus = useCallback(
+    async (
+      app: JobApplication,
+      patch: Partial<Pick<JobApplication, 'status' | 'deadline' | 'lastVerifiedAt' | 'notes' | 'appliedAt'>>,
+    ) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await updateJobApplicationDoc(firebaseUser.uid, app.id, patch, app);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const removeTrackedJob = useCallback(
+    async (appId: string) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await deleteJobApplicationDoc(firebaseUser.uid, appId);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const saveResume = useCallback(
+    async (input: Omit<StudentResume, 'userId' | 'createdAt' | 'updatedAt'>) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      const id = await saveStudentResumeDoc(firebaseUser.uid, input);
+      await assembleWorkspace(firebaseUser.uid);
+      return id;
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const startMockInterview = useCallback(
+    async (input: {
+      careerId: string;
+      targetJdExcerpt?: string;
+      weakSkills?: string[];
+    }): Promise<MockInterviewSession> => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const career =
+        workspace.catalog.careers.find((c) => c.id === input.careerId || c.slug === input.careerId) ??
+        workspace.confirmedCareer ??
+        workspace.catalog.careers[0];
+      if (!career) throw new Error('Career role is required to start mock interview.');
+
+      const gap = analyzeSkillGaps(
+        career,
+        workspace.skills,
+        workspace.catalog.skills,
+        workspace.catalog.resources,
+        workspace.profile,
+        workspace.projects,
+        workspace.certifications,
+      );
+      const focusSkills = career.requiredSkills
+        .map((r) => workspace.catalog.skills.find((s) => s.id === r.skillId)?.name ?? r.skillId)
+        .slice(0, 6);
+      const weakSkills =
+        input.weakSkills && input.weakSkills.length > 0
+          ? input.weakSkills
+          : gap.recommendedSequence.slice(0, 4).map((g) => g.skillName);
+
+      const resp = await authFetch('/api/interviews/start', {
+        method: 'POST',
+        body: JSON.stringify({
+          careerId: career.id,
+          careerTitle: career.title,
+          focusSkills,
+          weakSkills,
+          targetJdExcerpt: (input.targetJdExcerpt ?? '').slice(0, 1200),
+          projects: workspace.projects.slice(0, 5),
+          profile: workspace.profile,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json?.error || 'Unable to start adaptive mock interview.');
+      }
+
+      const id = await createMockInterviewSessionDoc(firebaseUser.uid, {
+        careerId: career.id,
+        careerTitle: career.title,
+        focusSkills,
+        targetJdExcerpt: input.targetJdExcerpt ?? '',
+        questions: json.questions,
+        generationSource: json.generationSource ?? 'deterministic',
+      });
+      await assembleWorkspace(firebaseUser.uid);
+
+      return {
+        id,
+        userId: firebaseUser.uid,
+        careerId: career.id,
+        careerTitle: career.title,
+        focusSkills,
+        targetJdExcerpt: input.targetJdExcerpt ?? '',
+        status: 'in_progress',
+        questions: json.questions,
+        responses: [],
+        overallScore: null,
+        rubricBreakdown: [],
+        strengths: [],
+        improvements: [],
+        drillPlan: [],
+        generationSource: json.generationSource ?? 'deterministic',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+    },
+    [assembleWorkspace, firebaseUser, workspace],
+  );
+
+  const submitMockInterviewEvaluation = useCallback(
+    async (
+      session: MockInterviewSession,
+      responses: MockInterviewResponse[],
+    ): Promise<MockInterviewSession> => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      const resp = await authFetch('/api/interviews/evaluate', {
+        method: 'POST',
+        body: JSON.stringify({
+          careerTitle: session.careerTitle,
+          questions: session.questions,
+          responses,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json?.error || 'Unable to evaluate mock interview.');
+      }
+      await finalizeMockInterviewSessionDoc(firebaseUser.uid, session.id, session.careerTitle, {
+        responses,
+        overallScore: json.overallScore,
+        rubricBreakdown: json.rubricBreakdown,
+        strengths: json.strengths,
+        improvements: json.improvements,
+        drillPlan: json.drillPlan,
+      });
+      await assembleWorkspace(firebaseUser.uid);
+      return {
+        ...session,
+        status: 'completed',
+        responses,
+        overallScore: json.overallScore,
+        rubricBreakdown: json.rubricBreakdown,
+        strengths: json.strengths,
+        improvements: json.improvements,
+        drillPlan: json.drillPlan,
+        updatedAt: new Date().toISOString(),
+      };
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const removeMockInterview = useCallback(
+    async (sessionId: string) => {
+      if (!firebaseUser) throw new Error('Authentication required.');
+      await deleteMockInterviewSessionDoc(firebaseUser.uid, sessionId);
+      await assembleWorkspace(firebaseUser.uid);
+    },
+    [assembleWorkspace, firebaseUser],
+  );
+
+  const askAiAssistant = useCallback(
+    async (input: {
+      prompt: string;
+      assistantMode: AssistantGuidanceMode;
+      careerId?: string;
+      industryRadarSummary?: string | null;
+    }): Promise<AssistantResponsePayload> => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      const activePlan =
+        workspace.studyPlans.find((p) => p.status === 'active') ?? workspace.studyPlans[0] ?? null;
+      const targetCareerId = input.careerId || workspace.confirmedCareer?.id || workspace.matches[0]?.careerId;
+      const recentReportsSummary =
+        workspace.assessmentReports.length > 0
+          ? workspace.assessmentReports
+              .slice(0, 3)
+              .map((r) => `${r.skillName}: ${r.percentage}% (L${r.assessedLevel})`)
+              .join('; ')
+          : null;
+      const jobApplicationsSummary =
+        workspace.jobApplications.length > 0
+          ? `${workspace.jobApplications.length} tracked application(s), including ${workspace.jobApplications.filter((j) => j.status === 'Applied' || j.status === 'Interview').length} active.`
+          : null;
+      const completedInterviews = workspace.mockInterviews.filter((m) => m.status === 'completed');
+      const mockInterviewSummary =
+        completedInterviews.length > 0
+          ? `${completedInterviews.length} completed mock interview(s); latest score ${completedInterviews[0].overallScore ?? 0}% for ${completedInterviews[0].careerTitle}.`
+          : null;
+
+      const resp = await authFetch('/api/ai/assist', {
+        method: 'POST',
+        body: JSON.stringify({
+          prompt: input.prompt,
+          assistantMode: input.assistantMode,
+          careerId: targetCareerId,
+          context: {
+            profile: workspace.profile,
+            skills: workspace.skills.slice(0, 50),
+            projects: workspace.projects.slice(0, 20),
+            certifications: workspace.certifications.slice(0, 20),
+            activePlan,
+            careers: workspace.catalog.careers.slice(0, 30),
+            skillsCatalog: workspace.catalog.skills.slice(0, 80),
+            resources: workspace.catalog.resources.slice(0, 80),
+            confirmedCareerTitle: workspace.confirmedCareer?.title ?? null,
+            industryRadarSummary: input.industryRadarSummary ?? null,
+            recentReportsSummary,
+            blueprintsCount: workspace.projectBlueprints.length,
+            jobApplicationsSummary,
+            mockInterviewSummary,
+          },
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json?.error || 'Unable to generate AI career guidance.');
+      }
+      return json as AssistantResponsePayload;
+    },
+    [firebaseUser, workspace],
+  );
+
+  const applyAssistantProposedAction = useCallback(
+    async (action: UnifiedAiProposedAction): Promise<string> => {
+      if (!firebaseUser || !workspace) throw new Error('Authentication required.');
+      if (action.type === 'switch_career') {
+        const careerId = String(action.payload?.careerId ?? '');
+        if (!careerId) throw new Error('Missing career identifier in action payload.');
+        await confirmTargetCareer(careerId);
+        return `Confirmed target career: ${String(action.payload?.careerTitle ?? careerId)}.`;
+      }
+      if (action.type === 'create_project_blueprint') {
+        const careerId =
+          String(action.payload?.careerId ?? '') ||
+          workspace.confirmedCareer?.id ||
+          workspace.matches[0]?.careerId ||
+          '';
+        if (!careerId) throw new Error('Select or confirm a career first.');
+        await createAndSaveBlueprint(careerId);
+        return `Created and saved a new Project Blueprint for ${String(action.payload?.careerTitle ?? careerId)}. View it in Portfolio & Projects.`;
+      }
+      if (action.type === 'revise_study_plan') {
+        const planId = String(action.payload?.planId ?? '') || workspace.studyPlans[0]?.id;
+        if (!planId) throw new Error('Create a study plan in Study Planner first.');
+        const suggestion = await requestCoachAnalysis(planId);
+        await applyCoachRevision(planId, suggestion);
+        return `Personal Learning Coach analyzed your plan (${suggestion.pacingStatus.replace('_', ' ')}) and applied approved updates.`;
+      }
+      throw new Error('Unsupported assistant action type.');
+    },
+    [
+      applyCoachRevision,
+      confirmTargetCareer,
+      createAndSaveBlueprint,
+      firebaseUser,
+      requestCoachAnalysis,
+      workspace,
+    ],
+  );
+
   const deleteEntireAccount = useCallback(
     async (currentPassword?: string) => {
       if (!firebaseUser) throw new Error('Authentication required.');
@@ -1257,7 +1966,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // Proceed cleanly so Firestore and Auth account deletion still complete
       }
-      // 3. Delete all 14 Firestore user subcollections + root users/{uid} doc
+      // 3. Delete all 19 Firestore user subcollections + root users/{uid} doc
       await deleteAllUserFirestoreData(uid);
       // 4. Permanently delete Firebase Auth user account
       await deleteActiveFirebaseUser();
@@ -1316,6 +2025,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         submitTimedAssessment,
         discardAssessmentAttempt,
         adoptFresherSkills,
+        confirmTargetCareer,
+        toggleShortlistCareer,
+        updatePortfolioSettings,
+        fetchIndustryIntelligence,
+        refreshLiveJobs,
+        requestCoachAnalysis,
+        applyCoachRevision,
+        createAndSaveBlueprint,
+        updateBlueprint,
+        removeBlueprint,
+        promoteBlueprintToProject,
+        trackJobApplication,
+        updateTrackedJobStatus,
+        removeTrackedJob,
+        saveResume,
+        startMockInterview,
+        submitMockInterviewEvaluation,
+        removeMockInterview,
+        askAiAssistant,
+        applyAssistantProposedAction,
         deleteEntireAccount,
       }}
     >

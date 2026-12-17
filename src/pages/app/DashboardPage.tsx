@@ -2,12 +2,16 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
+  BriefcaseBusiness,
   CalendarCheck,
   CheckCircle2,
   ClipboardCheck,
   Compass,
+  FileCheck2,
+  FolderKanban,
   GitCompare,
   MessageSquareText,
+  Radar,
   SlidersHorizontal,
   UserCircle,
 } from 'lucide-react';
@@ -28,11 +32,20 @@ export function DashboardPage() {
   const profile = workspace?.profile;
   const completion = workspace?.profileCompletion;
   const analytics = workspace?.progressAnalytics;
+  const confirmedCareer = workspace?.confirmedCareer ?? null;
   const topMatches = workspace?.matches.slice(0, 3) ?? [];
   const activePlan =
     workspace?.studyPlans.find((p) => p.status === 'active') ?? workspace?.studyPlans[0] ?? null;
   const upcomingTasks = activePlan ? activePlan.tasks.filter((t) => !t.completed).slice(0, 4) : [];
   const assessedCount = workspace?.skills.filter((s) => s.assessed && s.proficiency > 0).length ?? 0;
+  const blueprintsCount = workspace?.projectBlueprints.length ?? 0;
+  const projectsCount = workspace?.projects.length ?? 0;
+  const trackedJobsCount = workspace?.jobApplications.length ?? 0;
+  const activeAppsCount =
+    workspace?.jobApplications.filter((j) => ['Applied', 'Assessment', 'Interview', 'Offer'].includes(j.status))
+      .length ?? 0;
+  const completedInterviewsCount =
+    workspace?.mockInterviews.filter((m) => m.status === 'completed').length ?? 0;
 
   return (
     <AppShell
@@ -91,6 +104,104 @@ export function DashboardPage() {
             <p className="text-xs text-slate-500 font-mono tabular-nums">
               {analytics?.completedTasks ?? 0}/{analytics?.totalTasks ?? 0} study tasks completed
             </p>
+          </div>
+        </section>
+
+        {/* Confirmed Target Career & Workspace Modules Hub */}
+        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-indigo-700">
+                Confirmed Target Career
+              </p>
+              <h2 className="font-display text-lg font-bold text-slate-900 mt-0.5">
+                {confirmedCareer ? confirmedCareer.title : 'No Target Career Confirmed Yet'}
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {confirmedCareer
+                  ? `${confirmedCareer.category} · Used to tailor Industry Radar, 7-Phase Roadmap, Project Builder, ATS Resume, and Mock Interviews.`
+                  : 'Compare shortlisted roles in Career Matching or browse Career Catalogue to confirm your primary direction.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Link
+                to={confirmedCareer ? `/app/industry-radar?career=${encodeURIComponent(confirmedCareer.id)}` : '/app/industry-radar'}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0f1b33] hover:bg-[#172747] text-white text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                <Radar className="w-3.5 h-3.5" />
+                <span>Open Industry Radar</span>
+              </Link>
+              <Link
+                to="/app/matching"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                <span>{confirmedCareer ? 'Compare / Switch Career' : 'Confirm Target Career'}</span>
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+            <Link
+              to="/app/study-planner"
+              className="p-3.5 rounded-lg border border-slate-200 hover:border-indigo-300 bg-slate-50/70 space-y-1"
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+                <span>7-Phase Roadmap</span>
+                <CalendarCheck className="w-4 h-4 text-indigo-600" />
+              </div>
+              <p className="font-mono text-lg font-bold text-slate-900 tabular-nums">
+                {analytics?.completionPercentage ?? 0}%
+              </p>
+              <p className="text-[11px] text-slate-500">Review phases &amp; Learning Coach</p>
+            </Link>
+
+            <Link
+              to="/app/portfolio"
+              className="p-3.5 rounded-lg border border-slate-200 hover:border-indigo-300 bg-slate-50/70 space-y-1"
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+                <span>Projects &amp; Portfolio</span>
+                <FolderKanban className="w-4 h-4 text-teal-600" />
+              </div>
+              <p className="font-mono text-lg font-bold text-slate-900 tabular-nums">
+                {projectsCount + blueprintsCount}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {projectsCount} verified · {blueprintsCount} blueprints
+              </p>
+            </Link>
+
+            <Link
+              to="/app/jobs"
+              className="p-3.5 rounded-lg border border-slate-200 hover:border-indigo-300 bg-slate-50/70 space-y-1"
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+                <span>Tracked Jobs</span>
+                <BriefcaseBusiness className="w-4 h-4 text-indigo-600" />
+              </div>
+              <p className="font-mono text-lg font-bold text-slate-900 tabular-nums">
+                {trackedJobsCount}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {activeAppsCount} active applications
+              </p>
+            </Link>
+
+            <Link
+              to="/app/career-prep"
+              className="p-3.5 rounded-lg border border-slate-200 hover:border-indigo-300 bg-slate-50/70 space-y-1"
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+                <span>Mock Interviews</span>
+                <FileCheck2 className="w-4 h-4 text-teal-600" />
+              </div>
+              <p className="font-mono text-lg font-bold text-slate-900 tabular-nums">
+                {completedInterviewsCount}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                ATS Resume &amp; Interview Prep
+              </p>
+            </Link>
           </div>
         </section>
 

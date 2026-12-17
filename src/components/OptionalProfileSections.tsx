@@ -96,6 +96,7 @@ export function OptionalProfileSections({
   const [saving, setSaving] = useState(false);
   const [uploadingIndex, setUploadingIndex] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [sectionError, setSectionError] = useState<string | null>(null);
   const sessionUploadedIdsRef = useRef<Set<string>>(new Set());
   const pendingDeleteIdsRef = useRef<Set<string>>(new Set());
 
@@ -140,6 +141,7 @@ export function OptionalProfileSections({
     setEntries([makeBlankDraftEntry(1)]);
     resetAttachmentTracking();
     setFormError(null);
+    setSectionError(null);
     setPickerOpen(false);
     setEditorOpen(true);
   }
@@ -153,11 +155,13 @@ export function OptionalProfileSections({
     setEntries([makeBlankDraftEntry(1)]);
     resetAttachmentTracking();
     setFormError(null);
+    setSectionError(null);
     setPickerOpen(false);
     setEditorOpen(true);
   }
 
   function openEditSection(sec: OptionalProfileSection, appendBlankEntry = false) {
+    setSectionError(null);
     setEditingSectionId(sec.id);
     setTemplateKey(sec.templateKey);
     setSectionTitle(sec.title);
@@ -328,22 +332,24 @@ export function OptionalProfileSections({
 
   async function handleToggleVisibility(sec: OptionalProfileSection) {
     const nextVis: SectionVisibility = sec.visibility === 'private' ? 'visible' : 'private';
+    setSectionError(null);
     try {
       await toggleOptionalSectionVisibility(sec.id, nextVis);
       onSuccessNotice(
         `"${sec.title}" is now ${nextVis === 'private' ? 'Private (visible only to you)' : 'Visible on your Profile Summary'}.`,
       );
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to update section privacy.');
+      setSectionError(err instanceof Error ? err.message : 'Unable to update section privacy.');
     }
   }
 
   async function handleDeleteSection(sec: OptionalProfileSection) {
+    setSectionError(null);
     try {
       await deleteOptionalSection(sec.id);
       onSuccessNotice(`Removed optional section "${sec.title}".`);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to remove optional section.');
+      setSectionError(err instanceof Error ? err.message : 'Unable to remove optional section.');
     }
   }
 
@@ -377,6 +383,22 @@ export function OptionalProfileSections({
           </button>
         </div>
       </div>
+
+      {sectionError && (
+        <div
+          role="alert"
+          className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-center justify-between gap-3"
+        >
+          <span>{sectionError}</span>
+          <button
+            type="button"
+            onClick={() => setSectionError(null)}
+            className="px-2 py-1 rounded border border-rose-300 font-semibold hover:bg-rose-100 shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Picker Drawer: Suggested Sections + Create Custom Section */}
       {pickerOpen && (

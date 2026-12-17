@@ -1,28 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { History, Send, Sparkles } from 'lucide-react';
+import { CheckCircle2, History, Send, Sparkles } from 'lucide-react';
 import { AppShell } from '../../components/AppShell.tsx';
-import { useApp } from '../../context/AppContext.tsx';
+import {
+  type AssistantGuidanceMode,
+  type AssistantResponsePayload,
+  useApp,
+} from '../../context/AppContext.tsx';
 import { authFetch } from '../../lib/firebase.ts';
+import type { UnifiedAiProposedAction } from '../../shared/types.ts';
 
-type AssistantMode =
-  | 'career-explain'
-  | 'gap-roadmap'
-  | 'concept-tutor'
-  | 'project-ideas'
-  | 'plan-review'
-  | 'general';
-
-interface AssistantResponse {
-  mode: 'gemini' | 'deterministic-fallback';
-  modelUsed: string;
-  summary: string;
-  keyInsights: string[];
-  nextSteps: string[];
-  projectIdeas: string[];
-  conceptBreakdown: string;
-  disclaimer: string;
-}
+type AssistantMode = AssistantGuidanceMode;
 
 interface AiHistoryRow {
   id: number;
@@ -65,12 +53,13 @@ const MODES: Array<{ id: AssistantMode; label: string; samplePrompt: string }> =
 
 export function AssistantPage() {
   const [searchParams] = useSearchParams();
-  const { workspace, publicCatalog } = useApp();
+  const { workspace, publicCatalog, askAiAssistant, applyAssistantProposedAction } = useApp();
 
   const careers = workspace?.catalog.careers ?? publicCatalog.careers;
   const paramCareer = searchParams.get('career');
   const defaultCareerId =
     paramCareer ||
+    workspace?.confirmedCareer?.id ||
     workspace?.matches[0]?.careerId ||
     careers[0]?.id ||
     '';
@@ -80,8 +69,13 @@ export function AssistantPage() {
   const [prompt, setPrompt] = useState(MODES[0].samplePrompt);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [response, setResponse] = useState<AssistantResponse | null>(null);
+  const [response, setResponse] = useState<AssistantResponsePayload | null>(null);
+  const [applyingAction, setApplyingAction] = useState(false);
+  const [actionResult, setActionResult] = useState<string | null>(null);
+  const [dismissedActionId, setDismissedActionId] = useState<string | null>(null);
   const [history, setHistory] = useState<AiHistoryRow[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   useEffect(() => {
     if (paramCareer) {
@@ -98,14 +92,28 @@ export function AssistantPage() {
 
   useEffect(() => {
     let active = true;
+    setLoadingHistory(true);
+    setHistoryError(null);
     authFetch('/api/ai/history')
-      .then((res) => (res.ok ? res.json() : { history: [] }))
-      .then((data: { history?: AiHistoryRow[] }) => {
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error('Unable to load guidance history right now.');
+        }
+        return res.json() as Promise<{ history?: AiHistoryRow[] }>;
+      })
+      .then((data) => {
         if (active && Array.isArray(data.history)) {
           setHistory(data.history);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (active) {
+          setHistoryError(err instanceof Error ? err.message : 'Unable to load guidance history right now.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingHistory(false);
+      });
     return () => {
       active = false;
     };
@@ -119,35 +127,16 @@ export function AssistantPage() {
     }
     setLoading(true);
     setError(null);
+    setActionResult(null);
+    setDismissedActionId(null);
 
     try {
-      const activePlan =
-        workspace?.studyPlans.find((p) => p.status === 'active') ?? workspace?.studyPlans[0] ?? null;
-
-      const res = await authFetch('/api/ai/assist', {
-        method: 'POST',
-        body: JSON.stringify({
-          prompt: prompt.trim(),
-          assistantMode: mode,
-          careerId,
-          context: {
-            profile: workspace?.profile ?? null,
-            skills: workspace?.skills ?? [],
-            projects: workspace?.projects ?? [],
-            certifications: workspace?.certifications ?? [],
-            activePlan,
-            careers: workspace?.catalog.careers ?? publicCatalog.careers,
-            skillsCatalog: workspace?.catalog.skills ?? publicCatalog.skills,
-            resources: workspace?.catalog.resources ?? publicCatalog.resources,
-          },
-        }),
+      const payload = await askAiAssistant({
+        prompt: prompt.trim(),
+        assistantMode: mode,
+        careerId,
       });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Assistant request failed.');
-      }
-      setResponse(data as AssistantResponse);
+      setResponse(payload);
 
       // Refresh Cloud SQL history
       authFetch('/api/ai/history')
@@ -160,6 +149,20 @@ export function AssistantPage() {
       setError(err instanceof Error ? err.message : 'Unable to reach AI Career Assistant.');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleApproveAction(action: UnifiedAiProposedAction) {
+    setApplyingAction(true);
+    setError(null);
+    try {
+      const message = await applyAssistantProposedAction(action);
+      setActionResult(message);
+      setDismissedActionId(action.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to apply proposed action.');
+    } finally {
+      setApplyingAction(false);
     }
   }
 
@@ -184,9 +187,21 @@ export function AssistantPage() {
                   Context-Grounded Academic & Career Guidance
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  Reads directly from your deterministic SkillMirror match scores, skill levels, and verified resources. Never invents match scores or fake resource links.
+                  Reads directly from your confirmed target career, SkillMirror assessment reports, study plans, project blueprints, tracked applications, and mock interviews. Never applies profile/plan changes without your approval.
                 </p>
               </div>
+            </div>
+
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 flex flex-wrap gap-x-3 gap-y-1 font-mono tabular-nums">
+              <span>Target: {workspace?.confirmedCareer?.title ?? 'Unconfirmed'}</span>
+              <span>·</span>
+              <span>Assessed Skills: {workspace?.consolidatedOverview.assessedCount ?? 0}</span>
+              <span>·</span>
+              <span>Study Plans: {workspace?.studyPlans.length ?? 0}</span>
+              <span>·</span>
+              <span>Tracked Jobs: {workspace?.jobApplications.length ?? 0}</span>
+              <span>·</span>
+              <span>Mock Interviews: {workspace?.mockInterviews.length ?? 0}</span>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -320,6 +335,46 @@ export function AssistantPage() {
                 </div>
               )}
 
+              {actionResult && (
+                <div className="p-3.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-xs flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" />
+                  <span>{actionResult}</span>
+                </div>
+              )}
+
+              {response.proposedAction && response.proposedAction.id !== dismissedActionId && (
+                <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 space-y-3">
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-indigo-900">
+                      Proposed Workspace Action (Requires Your Confirmation)
+                    </p>
+                    <p className="text-sm font-bold text-slate-900 mt-1">
+                      {response.proposedAction.title}
+                    </p>
+                    <p className="text-xs text-slate-700 mt-0.5">
+                      {response.proposedAction.summary}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDismissedActionId(response.proposedAction!.id)}
+                      className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700"
+                    >
+                      Dismiss
+                    </button>
+                    <button
+                      type="button"
+                      disabled={applyingAction}
+                      onClick={() => handleApproveAction(response.proposedAction!)}
+                      className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-semibold"
+                    >
+                      {applyingAction ? 'Applying...' : 'Approve & Apply'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-100">
                 {response.disclaimer}
               </p>
@@ -337,7 +392,15 @@ export function AssistantPage() {
               </h2>
             </div>
 
-            {history.length === 0 ? (
+            {loadingHistory ? (
+              <p className="text-xs text-slate-500 py-4 border border-dashed border-slate-200 rounded-lg text-center">
+                Loading recent guidance history...
+              </p>
+            ) : historyError ? (
+              <p className="text-xs text-rose-700 py-3 px-3 bg-rose-50 border border-rose-200 rounded-lg text-center">
+                {historyError}
+              </p>
+            ) : history.length === 0 ? (
               <p className="text-xs text-slate-500 py-4 border border-dashed border-slate-200 rounded-lg text-center">
                 Your saved AI guidance queries will appear here.
               </p>
