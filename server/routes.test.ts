@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { SEED_CAREERS, SEED_RESOURCES, SEED_SKILLS } from '../src/shared/seedData.ts';
+import {
+  deleteAllUserProfileAttachments,
+  deleteUserProfileAttachment,
+  readUserProfileAttachment,
+  saveUserProfileAttachment,
+} from './attachmentService.ts';
 import { createApiRouter } from './routes.ts';
 import { requireFirebaseAuth, type FirebaseAuthRequest } from './middleware/auth.ts';
 
@@ -11,6 +20,7 @@ async function withServer(
   fn: (baseUrl: string) => Promise<void>,
 ): Promise<void> {
   const app = express();
+  app.use('/api/profile/attachments', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (err instanceof SyntaxError && 'body' in err) {
@@ -278,3 +288,237 @@ test('POST /api/ai/assist validates strict context schema, enforces rate limit, 
     assert.equal(goodSnap.status, 201);
   });
 });
+
+test('POST /api/assessments/start and /submit enforce HMAC integrity, UID ownership, expiry, and score deterministically', async () => {
+  let currentUid = 'student-assess-1';
+  const deletedUids: string[] = [];
+
+  const router = createApiRouter({
+    authMiddleware: (req: FirebaseAuthRequest, _res, next) => {
+      req.firebaseUser = {
+        uid: currentUid,
+        email: `${currentUid}@mitaoe.ac.in`,
+        email_verified: true,
+      } as FirebaseAuthRequest['firebaseUser'];
+      next();
+    },
+    deleteSqlUserAndData: async (uid) => {
+      deletedUids.push(uid);
+      return { deleted: true };
+    },
+  });
+
+  await withServer(router, async (baseUrl) => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = '';
+    try {
+      // 1. Start timed skill assessment
+      const startRes = await fetch(`${baseUrl}/api/assessments/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'skill',
+          skillDocId: 'sql',
+          skillId: 'sql',
+          skillName: 'SQL & Relational Databases',
+          category: 'Databases',
+          attemptNumber: 1,
+          selfDeclaredLevel: 3,
+        }),
+      });
+      assert.equal(startRes.status, 201);
+      const started = (await startRes.json()) as {
+        attemptId: string;
+        serverToken: string;
+        questions: Array<{ id: string; correctIndex?: number; expectedKeywords?: string[] }>;
+      };
+      assert.ok(started.attemptId.startsWith('att-'));
+      assert.ok(started.serverToken.includes('.'));
+      assert.equal(started.questions.length, 5);
+      // Answer keys must NEVER leak to client
+      assert.equal(started.questions[0].correctIndex, undefined);
+      assert.equal(started.questions[4].expectedKeywords, undefined);
+
+      // 2. Tampered token rejected
+      const tamperedRes = await fetch(`${baseUrl}/api/assessments/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          serverToken: `${started.serverToken}tamper`,
+          answers: [],
+        }),
+      });
+      assert.equal(tamperedRes.status, 400);
+
+      // 3. Cross-user token replay rejected with 403 Forbidden
+      currentUid = 'attacker-uid';
+      const crossUserRes = await fetch(`${baseUrl}/api/assessments/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          serverToken: started.serverToken,
+          answers: [],
+        }),
+      });
+      assert.equal(crossUserRes.status, 403);
+
+      // 4. Legitimate owner submits & receives deterministic report; replay rejected with 409
+      currentUid = 'student-assess-1';
+      const submitRes = await fetch(`${baseUrl}/api/assessments/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          serverToken: started.serverToken,
+          answers: started.questions.map((q) => ({ questionId: q.id, selectedIndex: 0 })),
+        }),
+      });
+      assert.equal(submitRes.status, 200);
+      const submitted = (await submitRes.json()) as {
+        attemptStatus: string;
+        individualReport: { percentage: number; assessedLevel: number };
+      };
+      assert.equal(submitted.attemptStatus, 'submitted');
+      assert.ok(submitted.individualReport.percentage >= 0 && submitted.individualReport.percentage <= 100);
+      assert.ok(submitted.individualReport.assessedLevel >= 1 && submitted.individualReport.assessedLevel <= 5);
+
+      const replayRes = await fetch(`${baseUrl}/api/assessments/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          serverToken: started.serverToken,
+          answers: [],
+        }),
+      });
+      assert.equal(replayRes.status, 409);
+
+      // 5. Fresher assessment flow generates fresherReport with skill suggestions
+      const fresherStart = await fetch(`${baseUrl}/api/assessments/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'fresher',
+          skillId: 'fresher-discovery',
+          skillName: 'Fresher Baseline Discovery',
+          category: 'Research & Analytical',
+        }),
+      });
+      assert.equal(fresherStart.status, 201);
+      const fresherData = (await fresherStart.json()) as {
+        serverToken: string;
+        questions: Array<{ id: string }>;
+      };
+      const fresherSubmit = await fetch(`${baseUrl}/api/assessments/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          serverToken: fresherData.serverToken,
+          answers: fresherData.questions.map((q) => ({
+            questionId: q.id,
+            selectedIndex: 0,
+            writtenResponse: 'I want to learn structured programming step by step.',
+          })),
+        }),
+      });
+      assert.equal(fresherSubmit.status, 200);
+      const fresherResult = (await fresherSubmit.json()) as {
+        fresherReport: { recommendedSkills: Array<{ skillName: string }> } | null;
+      };
+      assert.ok(fresherResult.fresherReport);
+      assert.ok(fresherResult.fresherReport!.recommendedSkills.length >= 4);
+
+      // 6. DELETE /api/account removes SQL data for authenticated user
+      const delRes = await fetch(`${baseUrl}/api/account`, { method: 'DELETE' });
+      assert.equal(delRes.status, 200);
+      assert.deepEqual(deletedUids, ['student-assess-1']);
+    } finally {
+      process.env.GEMINI_API_KEY = prevKey;
+    }
+  });
+});
+
+test('Profile attachments validate magic bytes, enforce UID isolation, and purge on DELETE /api/account', async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'skillmirror-att-'));
+  let activeUid = 'owner-student-1';
+
+  const router = createApiRouter({
+    authMiddleware: (req: FirebaseAuthRequest, _res, next) => {
+      req.firebaseUser = {
+        uid: activeUid,
+        email: `${activeUid}@mitaoe.ac.in`,
+        email_verified: true,
+      } as FirebaseAuthRequest['firebaseUser'];
+      next();
+    },
+    saveUserProfileAttachment: (input) => saveUserProfileAttachment(input, tempRoot),
+    readUserProfileAttachment: (uid, id) => readUserProfileAttachment(uid, id, tempRoot),
+    deleteUserProfileAttachment: (uid, id) => deleteUserProfileAttachment(uid, id, tempRoot),
+    deleteAllUserProfileAttachments: (uid) => deleteAllUserProfileAttachments(uid, tempRoot),
+    deleteSqlUserAndData: async () => ({ deleted: true }),
+  });
+
+  try {
+    await withServer(router, async (baseUrl) => {
+      // 1. Reject spoofed HTML payload disguised as .pdf
+      const spoofRes = await fetch(`${baseUrl}/api/profile/attachments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'evil.pdf',
+          mimeType: 'application/pdf',
+          dataBase64: Buffer.from('<html><script>alert(1)</script></html>').toString('base64'),
+        }),
+      });
+      assert.equal(spoofRes.status, 400);
+
+      // 2. Accept valid PDF upload
+      const validPdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF');
+      const uploadRes = await fetch(`${baseUrl}/api/profile/attachments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: '../../My Resume.pdf',
+          mimeType: 'application/pdf',
+          dataBase64: validPdf.toString('base64'),
+        }),
+      });
+      assert.equal(uploadRes.status, 201);
+      const uploaded = (await uploadRes.json()) as {
+        attachmentId: string;
+        filename: string;
+        sizeBytes: number;
+      };
+      assert.ok(uploaded.attachmentId.startsWith('att-'));
+      assert.equal(uploaded.filename, 'My_Resume.pdf');
+      assert.equal(uploaded.sizeBytes, validPdf.length);
+
+      // 3. Another user cannot read or delete the owner's attachment
+      activeUid = 'other-student-2';
+      const otherReadRes = await fetch(`${baseUrl}/api/profile/attachments/${uploaded.attachmentId}`);
+      assert.equal(otherReadRes.status, 404);
+
+      const otherDelRes = await fetch(`${baseUrl}/api/profile/attachments/${uploaded.attachmentId}`, {
+        method: 'DELETE',
+      });
+      assert.equal(otherDelRes.status, 200);
+      assert.deepEqual(await otherDelRes.json(), { deleted: false });
+
+      // 4. Owner can download with nosniff + attachment disposition
+      activeUid = 'owner-student-1';
+      const ownerReadRes = await fetch(`${baseUrl}/api/profile/attachments/${uploaded.attachmentId}`);
+      assert.equal(ownerReadRes.status, 200);
+      assert.equal(ownerReadRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.match(ownerReadRes.headers.get('content-disposition') ?? '', /^attachment; filename="My_Resume\.pdf"/);
+
+      // 5. Account deletion wipes the owner's attachment directory completely
+      const accountDelRes = await fetch(`${baseUrl}/api/account`, { method: 'DELETE' });
+      assert.equal(accountDelRes.status, 200);
+
+      const afterPurgeRes = await fetch(`${baseUrl}/api/profile/attachments/${uploaded.attachmentId}`);
+      assert.equal(afterPurgeRes.status, 404);
+    });
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+

@@ -5,6 +5,7 @@ import {
   BarChart3,
   BookOpen,
   CalendarCheck,
+  ClipboardCheck,
   Compass,
   GitCompare,
   LayoutDashboard,
@@ -39,6 +40,7 @@ export function AppShell({ title, breadcrumb, actions, children }: AppShellProps
   const studentNav = [
     { to: '/app/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { to: '/app/profile', label: 'Profile & Skills', icon: UserCircle },
+    { to: '/app/assessments', label: 'Skill Assessments', icon: ClipboardCheck },
     { to: '/app/careers', label: 'Career Catalogue', icon: Compass },
     { to: '/app/matching', label: 'Career Matching', icon: GitCompare },
     { to: '/app/skill-gap', label: 'Skill-Gap Analysis', icon: SlidersHorizontal },
@@ -150,9 +152,18 @@ export function AppShell({ title, breadcrumb, actions, children }: AppShellProps
         )}
 
         <div className="p-4 border-t border-slate-800 space-y-3">
-          <div className="text-xs">
-            <p className="font-semibold text-white truncate">{user?.fullName}</p>
-            <p className="text-slate-400 truncate">{user?.email}</p>
+          <div className="flex items-center gap-2.5 text-xs">
+            {workspace?.profile?.photoUrl && (
+              <img
+                src={workspace.profile.photoUrl}
+                alt={user?.fullName || 'Student'}
+                className="w-8 h-8 rounded-full object-cover border border-slate-700 shrink-0 bg-slate-800"
+              />
+            )}
+            <div className="min-w-0">
+              <p className="font-semibold text-white truncate">{user?.fullName}</p>
+              <p className="text-slate-400 truncate">{user?.email}</p>
+            </div>
           </div>
           <button
             type="button"

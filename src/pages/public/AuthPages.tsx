@@ -1,8 +1,14 @@
 import React, { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Lock, Mail, ShieldCheck, UserPlus } from 'lucide-react';
+import { AlertCircle, CheckCircle2, KeyRound, Lock, Mail, ShieldCheck, UserPlus } from 'lucide-react';
 import { PublicShell } from '../../components/PublicShell.tsx';
 import { useApp } from '../../context/AppContext.tsx';
+import {
+  type MultiFactorResolver,
+  formatMfaError,
+  isMultiFactorAuthRequiredError,
+  resolveMultiFactorError,
+} from '../../lib/firebase.ts';
 
 function GoogleButton({
   onClick,
@@ -44,8 +50,16 @@ function GoogleButton({
 }
 
 export function LoginPage() {
-  const { user, authReady, loginWithEmail, loginWithGoogle, requestPasswordReset, error, clearError } =
-    useApp();
+  const {
+    user,
+    authReady,
+    loginWithEmail,
+    loginWithGoogle,
+    completeMfaLogin,
+    requestPasswordReset,
+    error,
+    clearError,
+  } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
   const redirectTarget = (location.state as { from?: string } | null)?.from || '/app/dashboard';
@@ -55,10 +69,12 @@ export function LoginPage() {
   const [resetMode, setResetMode] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [resetMessage, setResetMessage] = useState<string | null>(null);
+  const [mfaResolver, setMfaResolver] = useState<MultiFactorResolver | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  if (authReady && user) {
+  if (authReady && user && !submitting) {
     return <Navigate to={user.role === 'admin' ? '/admin' : redirectTarget} replace />;
   }
 
@@ -71,7 +87,12 @@ export function LoginPage() {
       const signedIn = await loginWithEmail(email.trim(), password);
       navigate(signedIn.role === 'admin' ? '/admin' : redirectTarget, { replace: true });
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Unable to sign in.');
+      if (isMultiFactorAuthRequiredError(err)) {
+        setMfaResolver(resolveMultiFactorError(err));
+        setMfaCode('');
+      } else {
+        setLocalError(err instanceof Error ? err.message : 'Unable to sign in.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -85,7 +106,29 @@ export function LoginPage() {
       const signedIn = await loginWithGoogle();
       navigate(signedIn.role === 'admin' ? '/admin' : redirectTarget, { replace: true });
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      if (isMultiFactorAuthRequiredError(err)) {
+        setMfaResolver(resolveMultiFactorError(err));
+        setMfaCode('');
+      } else {
+        setLocalError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleMfaVerify(e: React.FormEvent) {
+    e.preventDefault();
+    if (!mfaResolver) return;
+    clearError();
+    setLocalError(null);
+    setSubmitting(true);
+    try {
+      const signedIn = await completeMfaLogin(mfaResolver, mfaCode);
+      setMfaResolver(null);
+      navigate(signedIn.role === 'admin' ? '/admin' : redirectTarget, { replace: true });
+    } catch (err) {
+      setLocalError(formatMfaError(err));
     } finally {
       setSubmitting(false);
     }
@@ -118,12 +161,18 @@ export function LoginPage() {
               Student Sign In
             </p>
             <h1 className="font-display text-2xl font-bold text-slate-900">
-              {resetMode ? 'Reset your password' : 'Welcome back to SkillMirror'}
+              {mfaResolver
+                ? 'Two-Step Verification'
+                : resetMode
+                  ? 'Reset your password'
+                  : 'Welcome back to SkillMirror'}
             </h1>
             <p className="text-sm text-slate-600">
-              {resetMode
-                ? 'Enter your registered email to receive a Firebase password reset link.'
-                : 'Access your skills inventory, career matches, and study roadmap.'}
+              {mfaResolver
+                ? 'Enter the 6-digit verification code from your authenticator app to complete sign-in.'
+                : resetMode
+                  ? 'Enter your registered email to receive a Firebase password reset link.'
+                  : 'Access your skills inventory, career matches, and study roadmap.'}
             </p>
           </div>
 
@@ -141,7 +190,54 @@ export function LoginPage() {
             </div>
           )}
 
-          {!resetMode ? (
+          {mfaResolver ? (
+            <form onSubmit={handleMfaVerify} className="space-y-4">
+              <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 text-xs text-indigo-950 flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-indigo-700 shrink-0" />
+                <span>
+                  Enrolled factor: <strong>{mfaResolver.hints[0]?.displayName || 'Authenticator App'}</strong>
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="mfa-totp-code" className="block text-xs font-semibold text-slate-700">
+                  6-Digit Authenticator Code
+                </label>
+                <input
+                  id="mfa-totp-code"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  required
+                  autoFocus
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="123456"
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-center font-mono text-lg tracking-[0.35em] focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                />
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={submitting || mfaCode.length !== 6}
+                  className="flex-1 py-2.5 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold disabled:opacity-60"
+                >
+                  {submitting ? 'Verifying...' : 'Verify & Sign In'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMfaResolver(null);
+                    setMfaCode('');
+                    setLocalError(null);
+                  }}
+                  className="px-4 py-2.5 rounded-lg border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : !resetMode ? (
             <>
               <GoogleButton onClick={handleGoogleLogin} loading={submitting} />
 
@@ -278,7 +374,7 @@ export function RegisterPage() {
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  if (authReady && user) {
+  if (authReady && user && !submitting) {
     return <Navigate to={user.role === 'admin' ? '/admin' : '/app/onboarding'} replace />;
   }
 
@@ -476,10 +572,12 @@ export function RegisterPage() {
 }
 
 export function AdminLoginPage() {
-  const { user, authReady, loginWithGoogle, loginWithEmail, error, clearError } = useApp();
+  const { user, authReady, loginWithGoogle, loginWithEmail, completeMfaLogin, error, clearError } = useApp();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [mfaResolver, setMfaResolver] = useState<MultiFactorResolver | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -501,7 +599,12 @@ export function AdminLoginPage() {
       }
       navigate('/admin', { replace: true });
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Admin sign-in failed.');
+      if (isMultiFactorAuthRequiredError(err)) {
+        setMfaResolver(resolveMultiFactorError(err));
+        setMfaCode('');
+      } else {
+        setLocalError(err instanceof Error ? err.message : 'Admin sign-in failed.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -522,7 +625,33 @@ export function AdminLoginPage() {
       }
       navigate('/admin', { replace: true });
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Admin sign-in failed.');
+      if (isMultiFactorAuthRequiredError(err)) {
+        setMfaResolver(resolveMultiFactorError(err));
+        setMfaCode('');
+      } else {
+        setLocalError(err instanceof Error ? err.message : 'Admin sign-in failed.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleAdminMfaVerify(e: React.FormEvent) {
+    e.preventDefault();
+    if (!mfaResolver) return;
+    clearError();
+    setLocalError(null);
+    setSubmitting(true);
+    try {
+      const signedIn = await completeMfaLogin(mfaResolver, mfaCode);
+      setMfaResolver(null);
+      if (signedIn.role !== 'admin') {
+        setLocalError('This account does not hold administrator privileges.');
+        return;
+      }
+      navigate('/admin', { replace: true });
+    } catch (err) {
+      setLocalError(formatMfaError(err));
     } finally {
       setSubmitting(false);
     }
@@ -543,7 +672,7 @@ export function AdminLoginPage() {
                 Restricted Portal
               </p>
               <h1 className="font-display text-2xl font-bold text-slate-900">
-                Administrator Sign In
+                {mfaResolver ? 'Admin Two-Step Verification' : 'Administrator Sign In'}
               </h1>
               <p className="text-xs text-slate-600 leading-relaxed">
                 Catalog editing and role administration are enforced via Firestore Security Rules for verified administrator accounts only.
@@ -564,47 +693,91 @@ export function AdminLoginPage() {
             </div>
           )}
 
-          <GoogleButton
-            onClick={handleGoogleAdmin}
-            loading={submitting}
-            label="Sign in with Verified Admin Google Account"
-          />
+          {mfaResolver ? (
+            <form onSubmit={handleAdminMfaVerify} className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="admin-mfa-code" className="block text-xs font-semibold text-slate-700">
+                  6-Digit Authenticator Code
+                </label>
+                <input
+                  id="admin-mfa-code"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  required
+                  autoFocus
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="123456"
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-center font-mono text-lg tracking-[0.35em]"
+                />
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={submitting || mfaCode.length !== 6}
+                  className="flex-1 py-2.5 px-4 rounded-lg bg-[#0f1b33] hover:bg-[#172747] text-white text-sm font-semibold disabled:opacity-60"
+                >
+                  {submitting ? 'Verifying...' : 'Verify & Open Admin Portal'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMfaResolver(null);
+                    setMfaCode('');
+                  }}
+                  className="px-4 py-2.5 rounded-lg border border-slate-300 text-sm font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <GoogleButton
+                onClick={handleGoogleAdmin}
+                loading={submitting}
+                label="Sign in with Verified Admin Google Account"
+              />
 
-          <form onSubmit={handleEmailAdmin} className="space-y-3 pt-2 border-t border-slate-100">
-            <div className="space-y-1">
-              <label htmlFor="admin-email" className="block text-xs font-semibold text-slate-700">
-                Admin Email
-              </label>
-              <input
-                id="admin-email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-600"
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="admin-pass" className="block text-xs font-semibold text-slate-700">
-                Password
-              </label>
-              <input
-                id="admin-pass"
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-600"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-2.5 px-4 rounded-lg bg-[#0f1b33] hover:bg-[#172747] text-white text-sm font-semibold transition-colors"
-            >
-              {submitting ? 'Verifying...' : 'Sign In to Admin Portal'}
-            </button>
-          </form>
+              <form onSubmit={handleEmailAdmin} className="space-y-3 pt-2 border-t border-slate-100">
+                <div className="space-y-1">
+                  <label htmlFor="admin-email" className="block text-xs font-semibold text-slate-700">
+                    Admin Email
+                  </label>
+                  <input
+                    id="admin-email"
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="admin-pass" className="block text-xs font-semibold text-slate-700">
+                    Password
+                  </label>
+                  <input
+                    id="admin-pass"
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full py-2.5 px-4 rounded-lg bg-[#0f1b33] hover:bg-[#172747] text-white text-sm font-semibold transition-colors"
+                >
+                  {submitting ? 'Verifying...' : 'Sign In to Admin Portal'}
+                </button>
+              </form>
+            </>
+          )}
         </div>
       </div>
     </PublicShell>

@@ -112,3 +112,17 @@ export async function recordSqlMatchSnapshot(input: {
     throw new Error('Unable to save match snapshot.', { cause: error });
   }
 }
+
+export async function deleteSqlUserAndData(userUid: string): Promise<{ deleted: boolean }> {
+  try {
+    await db.transaction(async (tx) => {
+      await tx.delete(aiGuidanceLogs).where(eq(aiGuidanceLogs.userUid, userUid));
+      await tx.delete(careerMatchSnapshots).where(eq(careerMatchSnapshots.userUid, userUid));
+      await tx.delete(users).where(eq(users.uid, userUid));
+    });
+    return { deleted: true };
+  } catch (error) {
+    console.error('Failed to delete Cloud SQL user records:', error);
+    throw new Error('Unable to delete Cloud SQL user data.', { cause: error });
+  }
+}

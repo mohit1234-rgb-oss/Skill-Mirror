@@ -4,6 +4,7 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { ProtectedRoute } from './components/ProtectedRoute.tsx';
 import { AppProvider } from './context/AppContext.tsx';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage.tsx';
+import { AssessmentsPage } from './pages/app/AssessmentsPage.tsx';
 import { AssistantPage } from './pages/app/AssistantPage.tsx';
 import { DashboardPage } from './pages/app/DashboardPage.tsx';
 import { MatchingPage } from './pages/app/MatchingPage.tsx';
@@ -67,6 +68,14 @@ export default function App() {
               element={
                 <ProtectedRoute>
                   <ProfileSkillsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/app/assessments"
+              element={
+                <ProtectedRoute>
+                  <AssessmentsPage />
                 </ProtectedRoute>
               }
             />

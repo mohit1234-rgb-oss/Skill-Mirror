@@ -43,7 +43,12 @@
             "CS Fundamentals",
             "Cloud & DevOps",
             "Data & AI",
-            "Security & Systems"
+            "Security & Systems",
+            "Communication & Soft Skills",
+            "Design & Product",
+            "Business & Finance",
+            "Research & Analytical",
+            "Domain & Other"
           ]
         },
         "description": { "type": "string", "minLength": 4, "maxLength": 400 },
@@ -159,12 +164,17 @@
     },
     "StudentProfileDoc": {
       "title": "StudentProfileDoc",
-      "description": "Student onboarding, academic context, interests, and study availability.",
+      "description": "Student personal info, academic context, interests, and study availability.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "location": { "type": "string", "maxLength": 120 },
+        "bio": { "type": "string", "maxLength": 600 },
+        "photoUrl": { "type": "string", "maxLength": 400 },
+        "graduationYear": { "type": "string", "maxLength": 20 },
         "college": { "type": "string", "maxLength": 160 },
         "department": { "type": "string", "maxLength": 100 },
         "degree": { "type": "string", "maxLength": 60 },
@@ -212,7 +222,7 @@
     },
     "StudentSkillDoc": {
       "title": "StudentSkillDoc",
-      "description": "Student self-assessed skill proficiency (0 unassessed, 1-5 assessed).",
+      "description": "Student skill with separate self-declared, assessed, and evidence proficiency signals.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -223,6 +233,16 @@
         "proficiency": { "type": "integer" },
         "assessed": { "type": "boolean" },
         "notes": { "type": "string", "maxLength": 400 },
+        "selfDeclaredTag": { "type": "string", "enum": ["Not Sure", "Beginner", "Intermediate", "Advanced"] },
+        "selfDeclaredLevel": { "type": "integer" },
+        "assessedLevel": { "type": "integer" },
+        "evidenceLevel": { "type": "integer" },
+        "evidenceCount": { "type": "integer" },
+        "isCustom": { "type": "boolean" },
+        "mappedCatalogSkillId": { "type": "string", "maxLength": 80 },
+        "lastAssessedAt": { "type": "string", "maxLength": 40 },
+        "latestReportId": { "type": "string", "maxLength": 80 },
+        "assessmentAttemptsCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -370,7 +390,15 @@
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "eventType": {
           "type": "string",
-          "enum": ["task_completed", "task_reopened", "skill_updated", "resource_completed", "plan_created"]
+          "enum": [
+            "task_completed",
+            "task_reopened",
+            "skill_updated",
+            "resource_completed",
+            "plan_created",
+            "assessment_completed",
+            "fresher_completed"
+          ]
         },
         "title": { "type": "string", "maxLength": 220 },
         "skillId": { "type": "string", "maxLength": 80 },
@@ -410,6 +438,135 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["careerId", "userId", "careerTitle", "overallMatchScore", "assessedRequiredCount", "totalRequiredCount", "topGapSkillIds", "updatedAt"]
+    },
+    "SkillAssessmentAttemptDoc": {
+      "title": "SkillAssessmentAttemptDoc",
+      "description": "Timed skill or fresher assessment attempt with auto-saved draft answers and locked submission.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "enum": ["skill", "fresher"] },
+        "skillDocId": { "type": "string", "maxLength": 80 },
+        "skillId": { "type": "string", "maxLength": 80 },
+        "skillName": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["in_progress", "submitted", "expired"] },
+        "durationSeconds": { "type": "integer" },
+        "startedAt": { "type": "string", "maxLength": 40 },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "questions": { "type": "array" },
+        "answers": { "type": "array" },
+        "attemptNumber": { "type": "integer" },
+        "serverToken": { "type": "string", "maxLength": 8192 },
+        "reportId": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "mode", "skillId", "skillName", "category", "status", "durationSeconds", "startedAt", "expiresAt", "questions", "answers", "attemptNumber", "createdAt", "updatedAt"]
+    },
+    "AssessmentReportDoc": {
+      "title": "AssessmentReportDoc",
+      "description": "Immutable individual skill assessment report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attemptId": { "type": "string", "maxLength": 80 },
+        "mode": { "type": "string", "enum": ["skill", "fresher"] },
+        "skillDocId": { "type": "string", "maxLength": 80 },
+        "skillId": { "type": "string", "maxLength": 80 },
+        "skillName": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 60 },
+        "attemptNumber": { "type": "integer" },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "durationTakenSeconds": { "type": "integer" },
+        "expiredAutoSubmitted": { "type": "boolean" },
+        "rawScore": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "percentage": { "type": "integer" },
+        "assessedLevel": { "type": "integer" },
+        "selfDeclaredLevel": { "type": "integer" },
+        "evidenceLevel": { "type": "integer" },
+        "topicBreakdown": { "type": "array" },
+        "strengths": { "type": "array" },
+        "weaknesses": { "type": "array" },
+        "knowledgeGaps": { "type": "array" },
+        "areasForImprovement": { "type": "array" },
+        "suggestedExercises": { "type": "array" },
+        "recommendedResources": { "type": "array" },
+        "nextSteps": { "type": "array" },
+        "aiExplanation": { "type": "string", "maxLength": 1600 },
+        "generationSource": { "type": "string", "enum": ["deterministic", "gemini-assisted"] },
+        "disclaimer": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "attemptId", "mode", "skillId", "skillName", "category", "attemptNumber", "completedAt", "rawScore", "maxScore", "percentage", "assessedLevel", "selfDeclaredLevel", "topicBreakdown", "createdAt"]
+    },
+    "FresherAssessmentDoc": {
+      "title": "FresherAssessmentDoc",
+      "description": "Fresher discovery assessment report and skill adoption tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attemptId": { "type": "string", "maxLength": 80 },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "expiredAutoSubmitted": { "type": "boolean" },
+        "rawScore": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "percentage": { "type": "integer" },
+        "topicBreakdown": { "type": "array" },
+        "knowledgeSummary": { "type": "string", "maxLength": 1200 },
+        "strengths": { "type": "array" },
+        "growthAreas": { "type": "array" },
+        "recommendedSkills": { "type": "array" },
+        "learningSequence": { "type": "array" },
+        "suitableCareers": { "type": "array" },
+        "nextSteps": { "type": "array" },
+        "adoptedSkillIds": { "type": "array" },
+        "rejectedSkillIds": { "type": "array" },
+        "aiExplanation": { "type": "string", "maxLength": 1600 },
+        "disclaimer": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "attemptId", "completedAt", "percentage", "topicBreakdown", "knowledgeSummary", "recommendedSkills", "adoptedSkillIds", "rejectedSkillIds", "createdAt", "updatedAt"]
+    },
+    "OptionalProfileSectionDoc": {
+      "title": "OptionalProfileSectionDoc",
+      "description": "Voluntary student-controlled optional or custom profile section with per-section visibility.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "templateKey": {
+          "type": "string",
+          "enum": [
+            "internships",
+            "achievements",
+            "hackathons",
+            "research",
+            "links",
+            "interests",
+            "languages",
+            "extracurriculars",
+            "career-goals",
+            "learning-methods",
+            "resume-portfolio",
+            "custom"
+          ]
+        },
+        "title": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 600 },
+        "visibility": { "type": "string", "enum": ["private", "visible"] },
+        "isCustom": { "type": "boolean" },
+        "entries": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "templateKey", "title", "description", "visibility", "isCustom", "entries", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -443,7 +600,7 @@
     },
     "/users/{userId}/studentSkills/{skillId}": {
       "schema": { "$ref": "#/entities/StudentSkillDoc" },
-      "description": "Student skill proficiencies and unassessed flags."
+      "description": "Student skill proficiencies and separate assessment/evidence signals."
     },
     "/users/{userId}/projects/{projectId}": {
       "schema": { "$ref": "#/entities/StudentProjectDoc" },
@@ -480,6 +637,22 @@
     "/users/{userId}/skillGapAssessments/{careerId}": {
       "schema": { "$ref": "#/entities/SkillGapAssessmentDoc" },
       "description": "Saved deterministic skill-gap assessments."
+    },
+    "/users/{userId}/skillAssessments/{attemptId}": {
+      "schema": { "$ref": "#/entities/SkillAssessmentAttemptDoc" },
+      "description": "Timed skill and fresher assessment attempts with auto-saved answers."
+    },
+    "/users/{userId}/assessmentReports/{reportId}": {
+      "schema": { "$ref": "#/entities/AssessmentReportDoc" },
+      "description": "Immutable individual skill assessment reports."
+    },
+    "/users/{userId}/fresherAssessments/{reportId}": {
+      "schema": { "$ref": "#/entities/FresherAssessmentDoc" },
+      "description": "Fresher discovery reports and skill adoption choices."
+    },
+    "/users/{userId}/optionalSections/{sectionId}": {
+      "schema": { "$ref": "#/entities/OptionalProfileSectionDoc" },
+      "description": "Optional and custom profile sections created voluntarily by the student."
     }
   }
 }

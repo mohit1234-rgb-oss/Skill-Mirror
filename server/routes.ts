@@ -1,6 +1,7 @@
 import { type RequestHandler, Router } from 'express';
 import { z } from 'zod';
 import {
+  deleteSqlUserAndData,
   listAiGuidanceLogs,
   recordAiGuidanceLog,
   recordSqlMatchSnapshot,
@@ -20,6 +21,13 @@ import type {
   StudyPlan,
 } from '../src/shared/types.ts';
 import { checkAiRateLimit, generateAssistantGuidance } from './aiService.ts';
+import { startAssessmentSession, submitAssessmentSession } from './assessmentService.ts';
+import {
+  deleteAllUserProfileAttachments,
+  deleteUserProfileAttachment,
+  readUserProfileAttachment,
+  saveUserProfileAttachment,
+} from './attachmentService.ts';
 import { requireFirebaseAuth, type FirebaseAuthRequest } from './middleware/auth.ts';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'anjalisinhabanka1@gmail.com';
@@ -40,6 +48,11 @@ const skillCategoryEnum = z.enum([
   'Cloud & DevOps',
   'Data & AI',
   'Security & Systems',
+  'Communication & Soft Skills',
+  'Design & Product',
+  'Business & Finance',
+  'Research & Analytical',
+  'Domain & Other',
 ]);
 
 const syncUserSchema = z.object({
@@ -53,6 +66,11 @@ const studentProfileContextSchema = z
     userId: z.string().max(128).optional().default(''),
     fullName: z.string().max(100).optional().default(''),
     email: z.string().max(160).optional().default(''),
+    phone: z.string().max(30).optional(),
+    location: z.string().max(120).optional(),
+    bio: z.string().max(600).optional(),
+    photoUrl: z.string().max(400).optional(),
+    graduationYear: z.string().max(20).optional(),
     college: z.string().max(160).optional().default(''),
     department: z.string().max(100).optional().default(''),
     degree: z.string().max(60).optional().default(''),
@@ -74,15 +92,31 @@ const studentProfileContextSchema = z
   })
   .nullable();
 
+const proficiencyUnion = z.union([
+  z.literal(0),
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(5),
+]);
+
 const studentSkillContextSchema = z.object({
   id: z.string().max(80),
   skillId: z.string().max(80),
   skillName: z.string().max(100),
   category: skillCategoryEnum,
-  proficiency: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
+  proficiency: proficiencyUnion,
   assessed: z.boolean(),
   notes: z.string().max(400).optional().default(''),
   updatedAt: z.string().max(60).optional().default(''),
+  selfDeclaredTag: z.enum(['Not Sure', 'Beginner', 'Intermediate', 'Advanced']).optional(),
+  selfDeclaredLevel: proficiencyUnion.optional(),
+  assessedLevel: proficiencyUnion.nullable().optional(),
+  evidenceLevel: proficiencyUnion.nullable().optional(),
+  evidenceCount: z.number().int().min(0).max(100).optional(),
+  isCustom: z.boolean().optional(),
+  mappedCatalogSkillId: z.string().max(80).nullable().optional(),
 });
 
 const studentProjectContextSchema = z.object({
@@ -231,25 +265,75 @@ const snapshotSqlSchema = z.object({
     .max(10),
 });
 
+const startAssessmentSchema = z.object({
+  mode: z.enum(['skill', 'fresher']),
+  skillDocId: z.string().max(80).nullable().optional(),
+  skillId: z.string().trim().min(1).max(80),
+  skillName: z.string().trim().min(1).max(100),
+  category: z.string().trim().min(1).max(60),
+  attemptNumber: z.number().int().min(1).max(500).optional().default(1),
+  selfDeclaredLevel: proficiencyUnion.optional().default(0),
+  evidenceLevel: proficiencyUnion.nullable().optional().default(null),
+  mappedCatalogSkillId: z.string().max(80).nullable().optional().default(null),
+  profile: studentProfileContextSchema.optional(),
+});
+
+const submitAssessmentSchema = z.object({
+  serverToken: z.string().min(20).max(16384),
+  answers: z
+    .array(
+      z.object({
+        questionId: z.string().min(1).max(80),
+        selectedIndex: z.number().int().min(0).max(10).nullable().optional(),
+        writtenResponse: z.string().max(2500).optional(),
+      }),
+    )
+    .max(20),
+  profile: studentProfileContextSchema.optional(),
+  careers: z.array(careerContextSchema).max(40).optional(),
+  skillsCatalog: z.array(skillCatalogContextSchema).max(80).optional(),
+  resources: z.array(resourceContextSchema).max(100).optional(),
+});
+
+const uploadAttachmentSchema = z.object({
+  filename: z.string().trim().min(1).max(160),
+  mimeType: z.string().trim().min(1).max(100),
+  dataBase64: z.string().min(4).max(3_200_000),
+});
+
 export interface ApiRouterDeps {
   authMiddleware?: RequestHandler;
   syncSqlUser?: typeof syncSqlUser;
+  deleteSqlUserAndData?: typeof deleteSqlUserAndData;
   recordSqlMatchSnapshot?: typeof recordSqlMatchSnapshot;
   listAiGuidanceLogs?: typeof listAiGuidanceLogs;
   recordAiGuidanceLog?: typeof recordAiGuidanceLog;
   checkAiRateLimit?: typeof checkAiRateLimit;
   generateAssistantGuidance?: typeof generateAssistantGuidance;
+  startAssessmentSession?: typeof startAssessmentSession;
+  submitAssessmentSession?: typeof submitAssessmentSession;
+  saveUserProfileAttachment?: typeof saveUserProfileAttachment;
+  readUserProfileAttachment?: typeof readUserProfileAttachment;
+  deleteUserProfileAttachment?: typeof deleteUserProfileAttachment;
+  deleteAllUserProfileAttachments?: typeof deleteAllUserProfileAttachments;
 }
 
 export function createApiRouter(deps: ApiRouterDeps = {}): Router {
   const router = Router();
   const authGuard = deps.authMiddleware ?? (requireFirebaseAuth as RequestHandler);
   const doSyncSqlUser = deps.syncSqlUser ?? syncSqlUser;
+  const doDeleteSqlUserAndData = deps.deleteSqlUserAndData ?? deleteSqlUserAndData;
   const doRecordSnapshot = deps.recordSqlMatchSnapshot ?? recordSqlMatchSnapshot;
   const doListAiLogs = deps.listAiGuidanceLogs ?? listAiGuidanceLogs;
   const doRecordAiLog = deps.recordAiGuidanceLog ?? recordAiGuidanceLog;
   const doCheckRateLimit = deps.checkAiRateLimit ?? checkAiRateLimit;
   const doGenerateGuidance = deps.generateAssistantGuidance ?? generateAssistantGuidance;
+  const doStartAssessment = deps.startAssessmentSession ?? startAssessmentSession;
+  const doSubmitAssessment = deps.submitAssessmentSession ?? submitAssessmentSession;
+  const doSaveAttachment = deps.saveUserProfileAttachment ?? saveUserProfileAttachment;
+  const doReadAttachment = deps.readUserProfileAttachment ?? readUserProfileAttachment;
+  const doDeleteAttachment = deps.deleteUserProfileAttachment ?? deleteUserProfileAttachment;
+  const doDeleteAllAttachments = deps.deleteAllUserProfileAttachments ?? deleteAllUserProfileAttachments;
 
   // Public catalog reference endpoint (returns verified catalog counts)
   router.get('/catalog/summary', (_req, res) => {
@@ -261,7 +345,6 @@ export function createApiRouter(deps: ApiRouterDeps = {}): Router {
   });
 
   // Synchronize authenticated Firebase user into Cloud SQL PostgreSQL
-  // Role is derived strictly server-side from verified identity claims, never from client input.
   router.post('/users/sync', authGuard, async (req: FirebaseAuthRequest, res) => {
     const parsed = syncUserSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -286,6 +369,146 @@ export function createApiRouter(deps: ApiRouterDeps = {}): Router {
       res.json({ user: userRow });
     } catch {
       res.status(500).json({ error: 'Unable to synchronize user record.' });
+    }
+  });
+
+  // Permanently delete all Cloud SQL user records & stored profile attachments for the authenticated UID
+  router.delete('/account', authGuard, async (req: FirebaseAuthRequest, res) => {
+    try {
+      const uid = req.firebaseUser!.uid;
+      await doDeleteAllAttachments(uid);
+      const result = await doDeleteSqlUserAndData(uid);
+      res.json(result);
+    } catch {
+      res.status(500).json({ error: 'Unable to remove relational database records for this account.' });
+    }
+  });
+
+  // Upload validated optional Resume / Portfolio attachment (UID-isolated)
+  router.post('/profile/attachments', authGuard, async (req: FirebaseAuthRequest, res) => {
+    const parsed = uploadAttachmentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid attachment upload payload.' });
+      return;
+    }
+    try {
+      const meta = await doSaveAttachment({
+        uid: req.firebaseUser!.uid,
+        filename: parsed.data.filename,
+        mimeType: parsed.data.mimeType,
+        dataBase64: parsed.data.dataBase64,
+      });
+      res.status(201).json({
+        attachmentId: meta.attachmentId,
+        filename: meta.filename,
+        mimeType: meta.mimeType,
+        sizeBytes: meta.sizeBytes,
+        createdAt: meta.createdAt,
+      });
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 400 || status === 403) {
+        res.status(status).json({ error: err instanceof Error ? err.message : 'Invalid file attachment.' });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to store profile attachment.' });
+    }
+  });
+
+  // Download an owner's Resume / Portfolio attachment safely
+  router.get('/profile/attachments/:attachmentId', authGuard, async (req: FirebaseAuthRequest, res) => {
+    try {
+      const attachmentId = String(req.params.attachmentId ?? '');
+      const found = await doReadAttachment(req.firebaseUser!.uid, attachmentId);
+      if (!found) {
+        res.status(404).json({ error: 'Attachment not found.' });
+        return;
+      }
+      res.setHeader('Content-Type', found.meta.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Disposition', `attachment; filename="${found.meta.filename}"`);
+      res.send(found.buffer);
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 400 || status === 403) {
+        res.status(status).json({ error: err instanceof Error ? err.message : 'Invalid attachment request.' });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to read attachment.' });
+    }
+  });
+
+  // Delete an owner's Resume / Portfolio attachment
+  router.delete('/profile/attachments/:attachmentId', authGuard, async (req: FirebaseAuthRequest, res) => {
+    try {
+      const attachmentId = String(req.params.attachmentId ?? '');
+      const removed = await doDeleteAttachment(req.firebaseUser!.uid, attachmentId);
+      res.json({ deleted: removed });
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 400 || status === 403) {
+        res.status(status).json({ error: err instanceof Error ? err.message : 'Invalid attachment request.' });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to delete attachment.' });
+    }
+  });
+
+  // Start a timed skill or fresher discovery assessment with server-signed deadline & question set
+  router.post('/assessments/start', authGuard, async (req: FirebaseAuthRequest, res) => {
+    const parsed = startAssessmentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid assessment start request.' });
+      return;
+    }
+    try {
+      const result = await doStartAssessment({
+        userId: req.firebaseUser!.uid,
+        mode: parsed.data.mode,
+        skillDocId: parsed.data.skillDocId ?? null,
+        skillId: parsed.data.skillId,
+        skillName: parsed.data.skillName,
+        category: parsed.data.category,
+        attemptNumber: parsed.data.attemptNumber,
+        selfDeclaredLevel: parsed.data.selfDeclaredLevel,
+        evidenceLevel: parsed.data.evidenceLevel ?? null,
+        mappedCatalogSkillId: parsed.data.mappedCatalogSkillId ?? null,
+        profile: (parsed.data.profile ?? null) as StudentProfile | null,
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      console.error('Failed to start assessment session:', err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: 'Unable to initialize timed assessment session.' });
+    }
+  });
+
+  // Submit & score an assessment attempt deterministically server-side
+  router.post('/assessments/submit', authGuard, async (req: FirebaseAuthRequest, res) => {
+    const parsed = submitAssessmentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid assessment submission payload.' });
+      return;
+    }
+    try {
+      const result = await doSubmitAssessment({
+        userId: req.firebaseUser!.uid,
+        serverToken: parsed.data.serverToken,
+        answers: parsed.data.answers,
+        profile: (parsed.data.profile ?? null) as StudentProfile | null,
+        careers: (parsed.data.careers ?? undefined) as Career[] | undefined,
+        skillsCatalog: (parsed.data.skillsCatalog ?? undefined) as SkillCatalogItem[] | undefined,
+        resources: (parsed.data.resources ?? undefined) as LearningResource[] | undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 400 || status === 403 || status === 409) {
+        res.status(status).json({ error: err instanceof Error ? err.message : 'Invalid assessment submission.' });
+        return;
+      }
+      console.error('Failed to submit assessment session:', err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: 'Unable to evaluate assessment responses.' });
     }
   });
 

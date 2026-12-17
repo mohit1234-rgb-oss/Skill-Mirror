@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CalendarCheck,
   CheckCircle2,
+  ClipboardCheck,
   Compass,
   GitCompare,
   MessageSquareText,
@@ -51,25 +52,25 @@ export function DashboardPage() {
         {/* KPI Summary Strip */}
         <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
-            <p className="text-xs font-semibold text-slate-500">Profile Completion</p>
+            <p className="text-xs font-semibold text-slate-500">Core Setup Progress</p>
             <p className="font-display text-2xl font-bold text-slate-900 font-mono tabular-nums">
               {completion?.percentage ?? 0}%
             </p>
-            <Link to="/app/profile" className="text-xs font-semibold text-indigo-700 hover:underline inline-block">
-              {completion && completion.percentage < 100 ? 'Complete missing sections' : 'Edit profile & skills'}
+            <Link to="/app/profile?tab=profile" className="text-xs font-semibold text-indigo-700 hover:underline inline-block">
+              {completion && completion.percentage < 100 ? 'Review core setup (optional extras available)' : 'Manage profile & optional sections'}
             </Link>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
-            <p className="text-xs font-semibold text-slate-500">Assessed Technical Skills</p>
+            <p className="text-xs font-semibold text-slate-500">Assessed & Rated Skills</p>
             <p className="font-display text-2xl font-bold text-slate-900 font-mono tabular-nums">
               {assessedCount}
             </p>
-            <p className="text-xs text-slate-500">
+            <Link to="/app/assessments" className="text-xs font-semibold text-indigo-700 hover:underline inline-block">
               {assessedCount === 0
-                ? 'Rate skills in Profile or Onboarding'
-                : `Avg level ${analytics?.averageAssessedProficiency ?? 0}/5`}
-            </p>
+                ? 'Take timed skill assessment'
+                : `${workspace?.assessmentReports.filter((r) => r.mode === 'skill').length ?? 0} reports · Avg ${analytics?.averageAssessedProficiency ?? 0}/5`}
+            </Link>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
@@ -123,13 +124,21 @@ export function DashboardPage() {
                   <p className="text-xs text-slate-600 leading-relaxed">
                     SkillMirror separates unassessed skills from confirmed beginner skills so your career recommendations stay accurate.
                   </p>
-                  <Link
-                    to="/app/onboarding"
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
-                  >
-                    <span>Start Skill Assessment</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </Link>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <Link
+                      to="/app/assessments"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+                    >
+                      <span>Take Skill Assessment</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </Link>
+                    <Link
+                      to="/app/assessments?mode=fresher"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-teal-300 bg-teal-50 text-teal-900 text-xs font-semibold hover:bg-teal-100"
+                    >
+                      <span>Fresher Discovery</span>
+                    </Link>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -178,6 +187,21 @@ export function DashboardPage() {
             {/* Quick Navigation Cards */}
             <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Link
+                to="/app/assessments"
+                className="bg-white border border-slate-200 hover:border-indigo-400 rounded-xl p-5 flex items-start gap-3 transition-colors"
+              >
+                <div className="w-9 h-9 rounded-lg bg-[#0f1b33] text-teal-300 flex items-center justify-center shrink-0">
+                  <ClipboardCheck className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="font-display text-sm font-bold text-slate-900">Timed Skill Assessments</p>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Verify skills with timed checks, review reports, or try Fresher Discovery.
+                  </p>
+                </div>
+              </Link>
+
+              <Link
                 to="/app/skill-gap"
                 className="bg-white border border-slate-200 hover:border-indigo-400 rounded-xl p-5 flex items-start gap-3 transition-colors"
               >
@@ -194,7 +218,7 @@ export function DashboardPage() {
 
               <Link
                 to="/app/assistant"
-                className="bg-white border border-slate-200 hover:border-indigo-400 rounded-xl p-5 flex items-start gap-3 transition-colors"
+                className="sm:col-span-2 bg-white border border-slate-200 hover:border-indigo-400 rounded-xl p-5 flex items-start gap-3 transition-colors"
               >
                 <div className="w-9 h-9 rounded-lg bg-[#0f1b33] text-teal-300 flex items-center justify-center shrink-0">
                   <MessageSquareText className="w-4 h-4" />
@@ -303,10 +327,10 @@ export function DashboardPage() {
               <section className="bg-slate-900 text-white rounded-xl p-5 space-y-2.5">
                 <div className="flex items-center gap-2 text-xs font-semibold text-teal-300">
                   <UserCircle className="w-4 h-4" />
-                  <span>Suggested Next Profile Step</span>
+                  <span>Optional Next Profile Step</span>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Missing sections: {completion.missingSections.join(' · ')}
+                  Suggested core areas to add when ready: {completion.missingSections.join(' · ')}
                 </p>
                 <div className="flex items-center gap-3 pt-1">
                   <Link

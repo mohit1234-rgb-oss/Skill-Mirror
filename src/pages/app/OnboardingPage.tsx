@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, ChevronLeft, ChevronRight, Plus, Save, Trash2 } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { CheckCircle2, ChevronLeft, ChevronRight, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import { AppShell } from '../../components/AppShell.tsx';
 import { useApp } from '../../context/AppContext.tsx';
+import { levelToSelfDeclaredTag } from '../../shared/skillHelpers.ts';
 import {
   PROFICIENCY_DESCRIPTIONS,
   PROFICIENCY_LABELS,
@@ -112,6 +113,11 @@ export function OnboardingPage() {
     try {
       await saveProfile({
         fullName: fullName.trim(),
+        phone: workspace?.profile?.phone ?? '',
+        location: workspace?.profile?.location ?? '',
+        bio: workspace?.profile?.bio ?? '',
+        photoUrl: workspace?.profile?.photoUrl ?? '',
+        graduationYear: workspace?.profile?.graduationYear ?? '',
         college: college.trim(),
         department: department.trim(),
         degree: degree.trim(),
@@ -168,14 +174,20 @@ export function OnboardingPage() {
 
   async function handleSetSkill(item: SkillCatalogItem, level: ProficiencyLevel) {
     setErrorMsg(null);
+    const existing = studentSkillsMap.get(item.id);
     try {
       await upsertSkill({
+        skillDocId: existing?.id ?? item.id,
         skillId: item.id,
         skillName: item.name,
         category: item.category,
         proficiency: level,
         assessed: level > 0,
-        notes: studentSkillsMap.get(item.id)?.notes ?? '',
+        notes: existing?.notes ?? '',
+        selfDeclaredLevel: level,
+        selfDeclaredTag: levelToSelfDeclaredTag(level),
+        isCustom: false,
+        mappedCatalogSkillId: item.id,
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save skill rating.');
@@ -582,28 +594,37 @@ export function OnboardingPage() {
 
           {step === 3 && (
             <div className="space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-                <div>
-                  <h2 className="font-display text-xl font-bold text-slate-900">
-                    3. Technical Skills Inventory
-                  </h2>
-                  <p className="text-sm text-slate-600 mt-1">
-                    Rate skills you know from 1 (Beginner) to 5 (Proficient). Leave unknown skills as{' '}
-                    <strong>Unassessed</strong>—never confuse unknown with Beginner.
-                  </p>
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                  <div>
+                    <h2 className="font-display text-xl font-bold text-slate-900">
+                      3. Technical Skills Inventory
+                    </h2>
+                    <p className="text-sm text-slate-600 mt-1">
+                      Rate skills you know from 1 (Beginner) to 5 (Proficient). Leave unknown skills as{' '}
+                      <strong>Unassessed</strong>—never confuse unknown with Beginner.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Link
+                      to="/app/assessments?mode=fresher"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-xs font-semibold hover:bg-teal-100 whitespace-nowrap"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-teal-700" />
+                      <span>Starting Fresh? Try Discovery</span>
+                    </Link>
+                    <select
+                      value={skillCategoryFilter}
+                      onChange={(e) => setSkillCategoryFilter(e.target.value)}
+                      className="px-3 py-2 rounded-lg border border-slate-300 text-xs font-medium bg-white"
+                    >
+                      {skillCategories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <select
-                  value={skillCategoryFilter}
-                  onChange={(e) => setSkillCategoryFilter(e.target.value)}
-                  className="px-3 py-2 rounded-lg border border-slate-300 text-xs font-medium bg-white"
-                >
-                  {skillCategories.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
 
               <div className="grid grid-cols-1 gap-3 max-h-[460px] overflow-y-auto pr-1">
                 {filteredCatalogSkills.map((sk) => {

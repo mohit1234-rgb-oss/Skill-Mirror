@@ -9,12 +9,44 @@ import type {
   StudentProject,
   StudentSkill,
 } from './types.ts';
+import { resolveEffectiveSkillProficiency } from './skillHelpers.ts';
 
 export const ALIGNMENT_DISCLAIMER =
   'Estimated profile-to-career alignment calculated deterministically from your current skills, interests, and academic background. Not a guarantee of placement or employment.';
 
 function normalizeToken(value: string): string {
   return value.trim().toLowerCase();
+}
+
+function buildEffectiveSkillLookup(studentSkills: StudentSkill[]): Map<string, StudentSkill> {
+  const skillMap = new Map<string, StudentSkill>();
+  const register = (key: string, candidate: StudentSkill) => {
+    const resolvedCand = resolveEffectiveSkillProficiency(candidate);
+    const normalized: StudentSkill = {
+      ...candidate,
+      proficiency: resolvedCand.effectiveLevel,
+      assessed: resolvedCand.assessed,
+    };
+    const existing = skillMap.get(key);
+    if (!existing) {
+      skillMap.set(key, normalized);
+      return;
+    }
+    if (
+      Number(normalized.assessed) > Number(existing.assessed) ||
+      normalized.proficiency > existing.proficiency
+    ) {
+      skillMap.set(key, normalized);
+    }
+  };
+
+  for (const skill of studentSkills) {
+    register(skill.skillId, skill);
+    if (skill.mappedCatalogSkillId) {
+      register(skill.mappedCatalogSkillId, skill);
+    }
+  }
+  return skillMap;
 }
 
 export function calculateProfileCompletion(
@@ -53,11 +85,11 @@ export function calculateProfileCompletion(
     missingSections.push('Personal & academic details');
   }
 
-  const assessedSkills = skills.filter((s) => s.assessed && s.proficiency > 0);
+  const assessedSkills = skills.filter((s) => resolveEffectiveSkillProficiency(s).assessed);
   if (assessedSkills.length >= 3) {
-    completedSections.push('Technical skills (3+ assessed)');
+    completedSections.push('Skills inventory (3+ evaluated)');
   } else {
-    missingSections.push('Technical skills (assess at least 3 skills)');
+    missingSections.push('Skills inventory (evaluate at least 3 skills)');
   }
 
   const hasInterests =
@@ -98,10 +130,7 @@ export function computeCareerMatch(
   projects: StudentProject[] = [],
   certifications: StudentCertification[] = [],
 ): CareerMatchResult {
-  const skillMap = new Map<string, StudentSkill>();
-  for (const skill of studentSkills) {
-    skillMap.set(skill.skillId, skill);
-  }
+  const skillMap = buildEffectiveSkillLookup(studentSkills);
 
   const catalogNameMap = new Map<string, string>();
   for (const item of skillsCatalog) {

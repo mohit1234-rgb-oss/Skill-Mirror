@@ -4,6 +4,7 @@ import { CalendarCheck, CheckCircle2, ExternalLink, RefreshCw, Save } from 'luci
 import { AppShell } from '../../components/AppShell.tsx';
 import { SkillGapChart } from '../../components/Charts.tsx';
 import { useApp } from '../../context/AppContext.tsx';
+import { levelToSelfDeclaredTag } from '../../shared/skillHelpers.ts';
 import {
   PROFICIENCY_LABELS,
   type ProficiencyLevel,
@@ -82,16 +83,22 @@ export function SkillGapPage() {
     e.preventDefault();
     if (!reassessItem) return;
     setErrorMsg(null);
+    const existing = workspace?.skills.find((s) => s.skillId === reassessItem.skillId);
     try {
       await upsertSkill({
+        skillDocId: existing?.id ?? reassessItem.skillId,
         skillId: reassessItem.skillId,
         skillName: reassessItem.skillName,
         category: reassessItem.category,
         proficiency: reassessLevel,
         assessed: reassessLevel > 0,
-        notes: 'Updated via Skill-Gap Reassessment',
+        notes: existing?.notes || 'Updated via Skill-Gap Reassessment',
+        selfDeclaredLevel: reassessLevel,
+        selfDeclaredTag: levelToSelfDeclaredTag(reassessLevel),
+        isCustom: existing?.isCustom ?? false,
+        mappedCatalogSkillId: existing?.mappedCatalogSkillId ?? reassessItem.skillId,
       });
-      setFeedback(`Reassessed ${reassessItem.skillName} to ${PROFICIENCY_LABELS[reassessLevel]}.`);
+      setFeedback(`Updated ${reassessItem.skillName} self-rating to ${PROFICIENCY_LABELS[reassessLevel]}.`);
       setReassessItem(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update skill assessment.');
@@ -286,7 +293,13 @@ export function SkillGapPage() {
                             </div>
                           )}
                         </td>
-                        <td className="py-3.5 px-4 text-right">
+                        <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
+                          <Link
+                            to={`/app/assessments?skill=${item.skillId}`}
+                            className="inline-flex items-center px-2.5 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-xs font-semibold text-indigo-800 whitespace-nowrap"
+                          >
+                            Timed Test
+                          </Link>
                           <button
                             type="button"
                             onClick={() => {

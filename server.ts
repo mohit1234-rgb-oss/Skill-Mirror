@@ -7,6 +7,7 @@ import { apiRouter } from './server/routes.ts';
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.use('/api/profile/attachments', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {

@@ -1,4 +1,5 @@
 import { computeCareerMatch } from './matching.ts';
+import { resolveEffectiveSkillProficiency } from './skillHelpers.ts';
 import type {
   Career,
   LearningResource,
@@ -23,8 +24,27 @@ export function analyzeSkillGaps(
   certifications: StudentCertification[] = [],
 ): SkillGapReport {
   const skillMap = new Map<string, StudentSkill>();
+  const register = (key: string, sk: StudentSkill) => {
+    const resolved = resolveEffectiveSkillProficiency(sk);
+    const normalized: StudentSkill = {
+      ...sk,
+      proficiency: resolved.effectiveLevel,
+      assessed: resolved.assessed,
+    };
+    const existing = skillMap.get(key);
+    if (
+      !existing ||
+      Number(normalized.assessed) > Number(existing.assessed) ||
+      normalized.proficiency > existing.proficiency
+    ) {
+      skillMap.set(key, normalized);
+    }
+  };
   for (const sk of studentSkills) {
-    skillMap.set(sk.skillId, sk);
+    register(sk.skillId, sk);
+    if (sk.mappedCatalogSkillId) {
+      register(sk.mappedCatalogSkillId, sk);
+    }
   }
 
   const catalogMap = new Map<string, SkillCatalogItem>();
@@ -70,8 +90,6 @@ export function analyzeSkillGaps(
     }
     const prerequisiteReady = unmetPrerequisites.length === 0;
 
-    // Prioritization scoring (0..100):
-    // 40% gap size + 30% importance weight + 15% career relevance (Required vs Preferred) + 10% prerequisite readiness + 5% student goal alignment
     let priorityScore = 0;
     if (gap > 0) {
       const gapComponent = (gap / 5) * 40;
@@ -108,7 +126,7 @@ export function analyzeSkillGaps(
       recommendedNextStep =
         unmetPrerequisites.length > 0
           ? `Skill is unassessed. First strengthen ${unmetPrerequisites.join(', ')}, then evaluate your baseline in ${skillName}.`
-          : `Unassessed skill. Complete an introductory module or self-assessment to establish your baseline and build toward ${PROFICIENCY_LABELS[req.requiredLevel]}.`;
+          : `Unassessed skill. Complete a timed SkillMirror assessment or introductory module to establish your baseline toward ${PROFICIENCY_LABELS[req.requiredLevel]}.`;
     } else if (unmetPrerequisites.length > 0) {
       recommendedNextStep = `Build foundational readiness in ${unmetPrerequisites.join(', ')} before advancing ${skillName} from ${PROFICIENCY_LABELS[currentLevel]} to ${PROFICIENCY_LABELS[req.requiredLevel]}.`;
     } else {
@@ -135,7 +153,6 @@ export function analyzeSkillGaps(
     };
   });
 
-  // Sort items by priorityScore descending (and prerequisite readiness first when gaps exist)
   const sortedGaps = [...rawItems]
     .filter((item) => item.gap > 0)
     .sort((a, b) => {

@@ -1,0 +1,461 @@
+import { GoogleGenAI } from '@google/genai';
+import crypto from 'node:crypto';
+import { z } from 'zod';
+import {
+  type AssessmentQuestionWithKey,
+  stripQuestionKeys,
+} from '../src/shared/assessmentBank.ts';
+import {
+  buildDeterministicSkillQuestions,
+  buildFresherDiscoveryQuestions,
+  buildFresherDiscoveryReport,
+  evaluateAssessmentResponses,
+} from '../src/shared/assessmentEngine.ts';
+import { SEED_CAREERS, SEED_RESOURCES, SEED_SKILLS } from '../src/shared/seedData.ts';
+import type {
+  AssessmentDraftAnswer,
+  AssessmentMode,
+  AssessmentQuestion,
+  Career,
+  FresherAssessmentReport,
+  IndividualAssessmentReport,
+  LearningResource,
+  ProficiencyLevel,
+  SkillCatalogItem,
+  StudentProfile,
+} from '../src/shared/types.ts';
+
+const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getAssessmentHmacSecret(): string {
+  return (
+    process.env.ASSESSMENT_HMAC_SECRET?.trim() ||
+    process.env.SESSION_SECRET?.trim() ||
+    EPHEMERAL_FALLBACK_SECRET
+  );
+}
+
+// Replay guard for submitted attemptIds in current server process
+const completedAttemptIds = new Set<string>();
+
+interface SignedAttemptPayload {
+  attemptId: string;
+  userId: string;
+  mode: AssessmentMode;
+  skillDocId: string | null;
+  skillId: string;
+  skillName: string;
+  category: string;
+  attemptNumber: number;
+  selfDeclaredLevel: ProficiencyLevel;
+  evidenceLevel: ProficiencyLevel | null;
+  startedAt: string;
+  expiresAt: string;
+  generationSource: 'deterministic' | 'gemini-assisted';
+  questions: AssessmentQuestionWithKey[];
+}
+
+export function signAttemptPayload(payload: SignedAttemptPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getAssessmentHmacSecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyAttemptToken(token: string): SignedAttemptPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', getAssessmentHmacSecret())
+    .update(encoded)
+    .digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+  try {
+    const raw = Buffer.from(encoded, 'base64url').toString('utf8');
+    return JSON.parse(raw) as SignedAttemptPayload;
+  } catch {
+    return null;
+  }
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  const key = process.env.GEMINI_API_KEY?.trim();
+  if (!key || key === 'MY_GEMINI_API_KEY' || key.length < 12) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey: key,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+const geminiQuestionsSchema = z.object({
+  questions: z
+    .array(
+      z.object({
+        type: z.enum(['mcq', 'scenario', 'code_analysis']),
+        topic: z.string().min(2).max(90),
+        difficulty: z.enum(['Foundational', 'Intermediate', 'Advanced']),
+        prompt: z.string().min(10).max(500),
+        codeSnippet: z.string().max(450).optional(),
+        options: z.array(z.string().min(1).max(240)).length(4),
+        correctIndex: z.number().int().min(0).max(3),
+        explanation: z.string().min(5).max(300),
+      }),
+    )
+    .min(3)
+    .max(4),
+});
+
+async function tryGenerateGeminiSkillQuestions(params: {
+  skillName: string;
+  category: string;
+  selfDeclaredLevel: ProficiencyLevel;
+  profile: StudentProfile | null;
+}): Promise<AssessmentQuestionWithKey[] | null> {
+  const ai = getGeminiClient();
+  if (!ai) return null;
+
+  const systemInstruction = `You design accurate, realistic educational assessment questions for SkillMirror.
+RULES:
+1. Tailor questions strictly to the exact skill "${params.skillName}" (${params.category}) and student background (${params.profile?.degree || 'Student'} - ${params.profile?.department || 'General'}).
+2. Target difficulty matching self-declared level ${params.selfDeclaredLevel}/5 (0 or 1 = Foundational, 2-3 = Intermediate, 4-5 = Advanced).
+3. For non-coding skills (e.g., Communication, Design, Finance), use realistic workplace/academic scenarios instead of code snippets.
+4. Every MCQ/scenario MUST have 4 distinct options and exactly 1 clear correctIndex (0..3).
+5. Return valid JSON matching the schema.`;
+
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const reqPromise = ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      system_instruction: systemInstruction,
+      input: `Generate 4 high-quality assessment questions for skill "${params.skillName}" in category "${params.category}".`,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            questions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  type: { type: 'string', enum: ['mcq', 'scenario', 'code_analysis'] },
+                  topic: { type: 'string' },
+                  difficulty: { type: 'string', enum: ['Foundational', 'Intermediate', 'Advanced'] },
+                  prompt: { type: 'string' },
+                  codeSnippet: { type: 'string' },
+                  options: { type: 'array', items: { type: 'string' } },
+                  correctIndex: { type: 'integer' },
+                  explanation: { type: 'string' },
+                },
+                required: ['type', 'topic', 'difficulty', 'prompt', 'options', 'correctIndex', 'explanation'],
+              },
+            },
+          },
+          required: ['questions'],
+        },
+      },
+    });
+
+    const timeoutPromise = new Promise<never>((_r, reject) => {
+      timeoutHandle = setTimeout(() => reject(new Error('Gemini question timeout')), 12000);
+    });
+
+    const res = await Promise.race([reqPromise, timeoutPromise]);
+    const raw = res.output_text?.trim();
+    if (!raw) return null;
+    const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    const cleaned = fenced ? fenced[1].trim() : raw;
+    const parsed = geminiQuestionsSchema.safeParse(JSON.parse(cleaned));
+    if (!parsed.success) return null;
+
+    return parsed.data.questions.map((q, idx) => ({
+      id: `ai-q-${idx + 1}`,
+      type: q.type,
+      topic: q.topic,
+      difficulty: q.difficulty,
+      prompt: q.prompt,
+      ...(q.codeSnippet && q.codeSnippet.trim().length > 0 ? { codeSnippet: q.codeSnippet } : {}),
+      options: q.options,
+      correctIndex: q.correctIndex,
+      maxPoints: 20,
+      explanation: q.explanation,
+    }));
+  } catch {
+    return null;
+  } finally {
+    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+  }
+}
+
+async function tryExplainReportWithGemini(
+  report: IndividualAssessmentReport,
+  profile: StudentProfile | null,
+): Promise<string | null> {
+  const ai = getGeminiClient();
+  if (!ai) return null;
+
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const reqPromise = ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      system_instruction:
+        'You are SkillMirror’s supportive academic advisor. Write a brief 2-3 sentence summary interpreting the student’s verified assessment numbers. Never change or invent scores, levels, or job promises.',
+      input: JSON.stringify({
+        skill: report.skillName,
+        percentage: report.percentage,
+        assessedLevel: report.assessedLevel,
+        selfDeclaredLevel: report.selfDeclaredLevel,
+        strengths: report.strengths,
+        weaknesses: report.weaknesses,
+        studentBranch: profile?.department || 'Engineering',
+      }),
+      store: false,
+    });
+
+    const timeoutPromise = new Promise<never>((_r, reject) => {
+      timeoutHandle = setTimeout(() => reject(new Error('Gemini explanation timeout')), 9000);
+    });
+
+    const res = await Promise.race([reqPromise, timeoutPromise]);
+    const text = res.output_text?.trim();
+    return text ? text.slice(0, 1500) : null;
+  } catch {
+    return null;
+  } finally {
+    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+  }
+}
+
+export interface StartAssessmentInput {
+  userId: string;
+  mode: AssessmentMode;
+  skillDocId?: string | null;
+  skillId: string;
+  skillName: string;
+  category: string;
+  attemptNumber?: number;
+  selfDeclaredLevel?: ProficiencyLevel;
+  evidenceLevel?: ProficiencyLevel | null;
+  mappedCatalogSkillId?: string | null;
+  profile?: StudentProfile | null;
+}
+
+export interface StartAssessmentResult {
+  attemptId: string;
+  mode: AssessmentMode;
+  skillDocId: string | null;
+  skillId: string;
+  skillName: string;
+  category: string;
+  attemptNumber: number;
+  durationSeconds: number;
+  startedAt: string;
+  expiresAt: string;
+  questions: AssessmentQuestion[];
+  serverToken: string;
+  generationSource: 'deterministic' | 'gemini-assisted';
+}
+
+export async function startAssessmentSession(
+  input: StartAssessmentInput,
+): Promise<StartAssessmentResult> {
+  const attemptId = `att-${crypto.randomUUID().slice(0, 12)}`;
+  const attemptNumber = Math.max(1, input.attemptNumber ?? 1);
+  const selfDeclaredLevel = (input.selfDeclaredLevel ?? 0) as ProficiencyLevel;
+  const evidenceLevel = input.evidenceLevel ?? null;
+
+  let questionsWithKeys: AssessmentQuestionWithKey[];
+  let generationSource: 'deterministic' | 'gemini-assisted' = 'deterministic';
+
+  if (input.mode === 'fresher') {
+    questionsWithKeys = buildFresherDiscoveryQuestions(input.profile ?? null);
+  } else {
+    const bankFallback = buildDeterministicSkillQuestions(
+      input.skillId,
+      input.skillName,
+      input.category,
+      selfDeclaredLevel,
+      input.mappedCatalogSkillId ?? null,
+    );
+
+    // Enrich custom/adaptive skills with Gemini when API key is present, always keeping the written practical prompt #5
+    const hasSeedBank = Boolean(
+      input.mappedCatalogSkillId ||
+        ['c-cpp', 'python', 'javascript', 'sql', 'dsa', 'react', 'git'].includes(input.skillId),
+    );
+    if (!hasSeedBank) {
+      const aiQs = await tryGenerateGeminiSkillQuestions({
+        skillName: input.skillName,
+        category: input.category,
+        selfDeclaredLevel,
+        profile: input.profile ?? null,
+      });
+      if (aiQs && aiQs.length >= 3) {
+        const writtenPrompt = bankFallback.find((q) => q.type === 'written_rubric');
+        questionsWithKeys = writtenPrompt ? [...aiQs, writtenPrompt] : aiQs;
+        generationSource = 'gemini-assisted';
+      } else {
+        questionsWithKeys = bankFallback;
+      }
+    } else {
+      questionsWithKeys = bankFallback;
+    }
+  }
+
+  const durationSeconds = input.mode === 'fresher' ? 360 : 420;
+  const now = Date.now();
+  const startedAt = new Date(now).toISOString();
+  const expiresAt = new Date(now + durationSeconds * 1000).toISOString();
+
+  const payload: SignedAttemptPayload = {
+    attemptId,
+    userId: input.userId,
+    mode: input.mode,
+    skillDocId: input.skillDocId ?? null,
+    skillId: input.skillId,
+    skillName: input.skillName,
+    category: input.category,
+    attemptNumber,
+    selfDeclaredLevel,
+    evidenceLevel,
+    startedAt,
+    expiresAt,
+    generationSource,
+    questions: questionsWithKeys,
+  };
+
+  const serverToken = signAttemptPayload(payload);
+
+  return {
+    attemptId,
+    mode: input.mode,
+    skillDocId: payload.skillDocId,
+    skillId: payload.skillId,
+    skillName: payload.skillName,
+    category: payload.category,
+    attemptNumber,
+    durationSeconds,
+    startedAt,
+    expiresAt,
+    questions: stripQuestionKeys(questionsWithKeys),
+    serverToken,
+    generationSource,
+  };
+}
+
+export interface SubmitAssessmentInput {
+  userId: string;
+  serverToken: string;
+  answers: AssessmentDraftAnswer[];
+  profile?: StudentProfile | null;
+  skillsCatalog?: SkillCatalogItem[];
+  careers?: Career[];
+  resources?: LearningResource[];
+}
+
+export interface SubmitAssessmentResult {
+  attemptStatus: 'submitted' | 'expired';
+  submittedAt: string;
+  individualReport: IndividualAssessmentReport;
+  fresherReport: FresherAssessmentReport | null;
+}
+
+export async function submitAssessmentSession(
+  input: SubmitAssessmentInput,
+): Promise<SubmitAssessmentResult> {
+  const payload = verifyAttemptToken(input.serverToken);
+  if (!payload) {
+    const err = new Error('Invalid or tampered assessment verification token.');
+    (err as { status?: number }).status = 400;
+    throw err;
+  }
+
+  if (payload.userId !== input.userId) {
+    const err = new Error('Assessment token does not belong to the signed-in user.');
+    (err as { status?: number }).status = 403;
+    throw err;
+  }
+
+  if (completedAttemptIds.has(payload.attemptId)) {
+    const err = new Error('This assessment attempt has already been submitted.');
+    (err as { status?: number }).status = 409;
+    throw err;
+  }
+
+  const nowMs = Date.now();
+  const expiresMs = Date.parse(payload.expiresAt);
+  const expiredAutoSubmitted = Number.isFinite(expiresMs) && nowMs > expiresMs + 15000;
+  const submittedAt = expiredAutoSubmitted ? payload.expiresAt : new Date(nowMs).toISOString();
+  const reportId = `rep-${crypto.randomUUID().slice(0, 12)}`;
+
+  const resources =
+    input.resources && input.resources.length > 0 ? input.resources : SEED_RESOURCES;
+  const skillsCatalog =
+    input.skillsCatalog && input.skillsCatalog.length > 0 ? input.skillsCatalog : SEED_SKILLS;
+  const careers = input.careers && input.careers.length > 0 ? input.careers : SEED_CAREERS;
+
+  const individualReport = evaluateAssessmentResponses({
+    attemptId: payload.attemptId,
+    userId: payload.userId,
+    reportId,
+    mode: payload.mode,
+    skillDocId: payload.skillDocId,
+    skillId: payload.skillId,
+    skillName: payload.skillName,
+    category: payload.category,
+    attemptNumber: payload.attemptNumber,
+    selfDeclaredLevel: payload.selfDeclaredLevel,
+    evidenceLevel: payload.evidenceLevel,
+    questions: payload.questions,
+    answers: input.answers,
+    startedAt: payload.startedAt,
+    submittedAt,
+    expiredAutoSubmitted,
+    resources,
+  });
+
+  individualReport.generationSource = payload.generationSource;
+
+  const aiExplanation = await tryExplainReportWithGemini(individualReport, input.profile ?? null);
+  if (aiExplanation) {
+    individualReport.aiExplanation = aiExplanation;
+    individualReport.generationSource = 'gemini-assisted';
+  }
+
+  const fresherReport =
+    payload.mode === 'fresher'
+      ? buildFresherDiscoveryReport({
+          reportId,
+          attemptId: payload.attemptId,
+          userId: payload.userId,
+          profile: input.profile ?? null,
+          individualReport,
+          skillsCatalog,
+          careers,
+        })
+      : null;
+
+  if (completedAttemptIds.size > 5000) {
+    completedAttemptIds.clear();
+  }
+  completedAttemptIds.add(payload.attemptId);
+
+  return {
+    attemptStatus: expiredAutoSubmitted ? 'expired' : 'submitted',
+    submittedAt,
+    individualReport,
+    fresherReport,
+  };
+}

@@ -58,6 +58,14 @@ service cloud.firestore {
       return val is string && val.size() <= 400 && (val == '' || val.matches('^https?://.+$'));
     }
 
+    function isSafePhotoUrlOrEmpty(val) {
+      return val is string && val.size() <= 400 && (
+        val == '' ||
+        val.matches('^https?://.+$') ||
+        val.matches('^/avatars/[a-zA-Z0-9_\\-]+\\.svg$')
+      );
+    }
+
     function isStringList(listVal, maxItems) {
       return listVal is list &&
         listVal.size() <= maxItems &&
@@ -103,7 +111,12 @@ service cloud.firestore {
           'CS Fundamentals',
           'Cloud & DevOps',
           'Data & AI',
-          'Security & Systems'
+          'Security & Systems',
+          'Communication & Soft Skills',
+          'Design & Product',
+          'Business & Finance',
+          'Research & Analytical',
+          'Domain & Other'
         ] &&
         isBoundedString(data.description, 4, 400) &&
         isStringList(data.prerequisites, 12) &&
@@ -201,16 +214,21 @@ service cloud.firestore {
           'onboardingCompleted', 'onboardingStep', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'userId', 'fullName', 'email', 'college', 'department', 'degree',
-          'academicYear', 'semester', 'cgpaOrPercentage', 'relevantSubjects',
-          'technicalInterests', 'preferredDomains', 'careerObjectives', 'learningPreferences',
-          'dailyStudyHours', 'availableDays', 'preferredDurationWeeks', 'targetCompletionDate',
-          'onboardingCompleted', 'onboardingStep', 'createdAt', 'updatedAt'
+          'userId', 'fullName', 'email', 'phone', 'location', 'bio', 'photoUrl', 'graduationYear',
+          'college', 'department', 'degree', 'academicYear', 'semester', 'cgpaOrPercentage',
+          'relevantSubjects', 'technicalInterests', 'preferredDomains', 'careerObjectives',
+          'learningPreferences', 'dailyStudyHours', 'availableDays', 'preferredDurationWeeks',
+          'targetCompletionDate', 'onboardingCompleted', 'onboardingStep', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.userId) &&
         data.userId == userId &&
         isBoundedString(data.fullName, 2, 100) &&
         isBoundedString(data.email, 3, 160) &&
+        (!('phone' in data) || isBoundedString(data.phone, 0, 30)) &&
+        (!('location' in data) || isBoundedString(data.location, 0, 120)) &&
+        (!('bio' in data) || isBoundedString(data.bio, 0, 600)) &&
+        (!('photoUrl' in data) || isSafePhotoUrlOrEmpty(data.photoUrl)) &&
+        (!('graduationYear' in data) || isBoundedString(data.graduationYear, 0, 20)) &&
         isBoundedString(data.college, 0, 160) &&
         isBoundedString(data.department, 0, 100) &&
         isBoundedString(data.degree, 0, 60) &&
@@ -246,7 +264,11 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'userId', 'skillId', 'skillName', 'category',
-          'proficiency', 'assessed', 'notes', 'createdAt', 'updatedAt'
+          'proficiency', 'assessed', 'notes',
+          'selfDeclaredTag', 'selfDeclaredLevel', 'assessedLevel', 'evidenceLevel',
+          'evidenceCount', 'isCustom', 'mappedCatalogSkillId',
+          'lastAssessedAt', 'latestReportId', 'assessmentAttemptsCount',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.id == skillDocId &&
@@ -260,6 +282,16 @@ service cloud.firestore {
         data.proficiency <= 5 &&
         data.assessed is bool &&
         isBoundedString(data.notes, 0, 400) &&
+        (!('selfDeclaredTag' in data) || data.selfDeclaredTag in ['Not Sure', 'Beginner', 'Intermediate', 'Advanced']) &&
+        (!('selfDeclaredLevel' in data) || (data.selfDeclaredLevel is int && data.selfDeclaredLevel >= 0 && data.selfDeclaredLevel <= 5)) &&
+        (!('assessedLevel' in data) || data.assessedLevel == null || (data.assessedLevel is int && data.assessedLevel >= 0 && data.assessedLevel <= 5)) &&
+        (!('evidenceLevel' in data) || data.evidenceLevel == null || (data.evidenceLevel is int && data.evidenceLevel >= 0 && data.evidenceLevel <= 5)) &&
+        (!('evidenceCount' in data) || (data.evidenceCount is int && data.evidenceCount >= 0 && data.evidenceCount <= 100)) &&
+        (!('isCustom' in data) || data.isCustom is bool) &&
+        (!('mappedCatalogSkillId' in data) || data.mappedCatalogSkillId == null || isValidId(data.mappedCatalogSkillId)) &&
+        (!('lastAssessedAt' in data) || data.lastAssessedAt == null || isBoundedString(data.lastAssessedAt, 0, 40)) &&
+        (!('latestReportId' in data) || data.latestReportId == null || isValidId(data.latestReportId)) &&
+        (!('assessmentAttemptsCount' in data) || (data.assessmentAttemptsCount is int && data.assessmentAttemptsCount >= 0 && data.assessmentAttemptsCount <= 500)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -407,7 +439,15 @@ service cloud.firestore {
         data.id == eventId &&
         isValidId(data.userId) &&
         data.userId == userId &&
-        data.eventType in ['task_completed', 'task_reopened', 'skill_updated', 'resource_completed', 'plan_created'] &&
+        data.eventType in [
+          'task_completed',
+          'task_reopened',
+          'skill_updated',
+          'resource_completed',
+          'plan_created',
+          'assessment_completed',
+          'fresher_completed'
+        ] &&
         isBoundedString(data.title, 2, 220) &&
         (!('skillId' in data) || data.skillId == null || isValidId(data.skillId)) &&
         data.hoursLogged is number &&
@@ -457,6 +497,146 @@ service cloud.firestore {
         data.totalRequiredCount is int &&
         data.totalRequiredCount >= 0 &&
         isStringList(data.topGapSkillIds, 15) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSkillAssessmentAttempt(data, userId, attemptId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'mode', 'skillId', 'skillName', 'category',
+          'status', 'durationSeconds', 'startedAt', 'expiresAt',
+          'questions', 'answers', 'attemptNumber', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'mode', 'skillDocId', 'skillId', 'skillName', 'category',
+          'status', 'durationSeconds', 'startedAt', 'expiresAt', 'submittedAt',
+          'questions', 'answers', 'attemptNumber', 'serverToken', 'reportId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == attemptId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.mode in ['skill', 'fresher'] &&
+        (!('skillDocId' in data) || data.skillDocId == null || isValidId(data.skillDocId)) &&
+        isValidId(data.skillId) &&
+        isBoundedString(data.skillName, 1, 100) &&
+        isBoundedString(data.category, 1, 60) &&
+        data.status in ['in_progress', 'submitted', 'expired'] &&
+        data.durationSeconds is int &&
+        data.durationSeconds >= 60 &&
+        data.durationSeconds <= 3600 &&
+        isBoundedString(data.startedAt, 4, 40) &&
+        isBoundedString(data.expiresAt, 4, 40) &&
+        (!('submittedAt' in data) || data.submittedAt == null || isBoundedString(data.submittedAt, 0, 40)) &&
+        data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 20 &&
+        data.answers is list && data.answers.size() <= 20 &&
+        data.attemptNumber is int && data.attemptNumber >= 1 && data.attemptNumber <= 500 &&
+        (!('serverToken' in data) || isBoundedString(data.serverToken, 0, 8192)) &&
+        (!('reportId' in data) || data.reportId == null || isValidId(data.reportId)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssessmentReport(data, userId, reportId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'attemptId', 'mode', 'skillId', 'skillName', 'category',
+          'attemptNumber', 'completedAt', 'rawScore', 'maxScore', 'percentage',
+          'assessedLevel', 'selfDeclaredLevel', 'topicBreakdown', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'attemptId', 'mode', 'skillDocId', 'skillId', 'skillName', 'category',
+          'attemptNumber', 'completedAt', 'durationTakenSeconds', 'expiredAutoSubmitted',
+          'rawScore', 'maxScore', 'percentage', 'assessedLevel', 'selfDeclaredLevel', 'evidenceLevel',
+          'topicBreakdown', 'strengths', 'weaknesses', 'knowledgeGaps', 'areasForImprovement',
+          'suggestedExercises', 'recommendedResources', 'nextSteps', 'aiExplanation',
+          'generationSource', 'disclaimer', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == reportId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidId(data.attemptId) &&
+        data.mode in ['skill', 'fresher'] &&
+        (!('skillDocId' in data) || data.skillDocId == null || isValidId(data.skillDocId)) &&
+        isValidId(data.skillId) &&
+        isBoundedString(data.skillName, 1, 100) &&
+        isBoundedString(data.category, 1, 60) &&
+        data.attemptNumber is int && data.attemptNumber >= 1 &&
+        isBoundedString(data.completedAt, 4, 40) &&
+        (!('durationTakenSeconds' in data) || (data.durationTakenSeconds is int && data.durationTakenSeconds >= 0 && data.durationTakenSeconds <= 7200)) &&
+        (!('expiredAutoSubmitted' in data) || data.expiredAutoSubmitted is bool) &&
+        data.rawScore is number && data.rawScore >= 0 && data.rawScore <= 200 &&
+        data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 200 &&
+        data.percentage is int && data.percentage >= 0 && data.percentage <= 100 &&
+        data.assessedLevel is int && data.assessedLevel >= 0 && data.assessedLevel <= 5 &&
+        data.selfDeclaredLevel is int && data.selfDeclaredLevel >= 0 && data.selfDeclaredLevel <= 5 &&
+        (!('evidenceLevel' in data) || data.evidenceLevel == null || (data.evidenceLevel is int && data.evidenceLevel >= 0 && data.evidenceLevel <= 5)) &&
+        data.topicBreakdown is list && data.topicBreakdown.size() <= 15 &&
+        (!('aiExplanation' in data) || data.aiExplanation == null || isBoundedString(data.aiExplanation, 0, 1600)) &&
+        (!('generationSource' in data) || data.generationSource in ['deterministic', 'gemini-assisted']) &&
+        (!('disclaimer' in data) || isBoundedString(data.disclaimer, 0, 500)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFresherAssessment(data, userId, reportId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'attemptId', 'completedAt', 'percentage',
+          'topicBreakdown', 'knowledgeSummary', 'recommendedSkills',
+          'adoptedSkillIds', 'rejectedSkillIds', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'attemptId', 'completedAt', 'expiredAutoSubmitted',
+          'rawScore', 'maxScore', 'percentage', 'topicBreakdown', 'knowledgeSummary',
+          'strengths', 'growthAreas', 'recommendedSkills', 'learningSequence',
+          'suitableCareers', 'nextSteps', 'adoptedSkillIds', 'rejectedSkillIds',
+          'aiExplanation', 'disclaimer', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == reportId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidId(data.attemptId) &&
+        isBoundedString(data.completedAt, 4, 40) &&
+        (!('expiredAutoSubmitted' in data) || data.expiredAutoSubmitted is bool) &&
+        (!('rawScore' in data) || (data.rawScore is number && data.rawScore >= 0 && data.rawScore <= 200)) &&
+        (!('maxScore' in data) || (data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 200)) &&
+        data.percentage is int && data.percentage >= 0 && data.percentage <= 100 &&
+        data.topicBreakdown is list && data.topicBreakdown.size() <= 15 &&
+        isBoundedString(data.knowledgeSummary, 4, 1200) &&
+        data.recommendedSkills is list && data.recommendedSkills.size() <= 20 &&
+        isStringList(data.adoptedSkillIds, 30) &&
+        isStringList(data.rejectedSkillIds, 30) &&
+        (!('aiExplanation' in data) || data.aiExplanation == null || isBoundedString(data.aiExplanation, 0, 1600)) &&
+        (!('disclaimer' in data) || isBoundedString(data.disclaimer, 0, 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOptionalSection(data, userId, sectionId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'templateKey', 'title', 'description',
+          'visibility', 'isCustom', 'entries', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'templateKey', 'title', 'description',
+          'visibility', 'isCustom', 'entries', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == sectionId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.templateKey in [
+          'internships', 'achievements', 'hackathons', 'research', 'links',
+          'interests', 'languages', 'extracurriculars', 'career-goals',
+          'learning-methods', 'resume-portfolio', 'custom'
+        ] &&
+        isBoundedString(data.title, 2, 100) &&
+        isBoundedString(data.description, 0, 600) &&
+        data.visibility in ['private', 'visible'] &&
+        data.isCustom is bool &&
+        data.entries is list &&
+        data.entries.size() <= 20 &&
+        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -536,7 +716,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])
         )
       );
-      allow delete: if isAdmin() && isValidId(userId);
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId);
 
       match /profiles/{profileId} {
         allow get: if isValidId(profileId) && (isOwner(userId) || isAdmin());
@@ -554,13 +734,14 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'college', 'department', 'degree', 'academicYear', 'semester',
+            'fullName', 'phone', 'location', 'bio', 'photoUrl', 'graduationYear',
+            'college', 'department', 'degree', 'academicYear', 'semester',
             'cgpaOrPercentage', 'relevantSubjects', 'technicalInterests', 'preferredDomains',
             'careerObjectives', 'learningPreferences', 'dailyStudyHours', 'availableDays',
             'preferredDurationWeeks', 'targetCompletionDate', 'onboardingCompleted',
             'onboardingStep', 'updatedAt'
           ]);
-        allow delete: if isAdmin() && isValidId(profileId);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(profileId);
       }
 
       match /studentSkills/{skillDocId} {
@@ -580,7 +761,11 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'skillName', 'category', 'proficiency', 'assessed', 'notes', 'updatedAt'
+            'skillName', 'category', 'proficiency', 'assessed', 'notes',
+            'selfDeclaredTag', 'selfDeclaredLevel', 'assessedLevel', 'evidenceLevel',
+            'evidenceCount', 'isCustom', 'mappedCatalogSkillId',
+            'lastAssessedAt', 'latestReportId', 'assessmentAttemptsCount',
+            'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(skillDocId);
       }
@@ -724,6 +909,87 @@ service cloud.firestore {
           isValidSkillGapAssessment(incoming(), userId, careerId) &&
           incoming().updatedAt == request.time;
         allow delete: if isOwner(userId) && isValidId(careerId);
+      }
+
+      match /skillAssessments/{attemptId} {
+        allow get: if isValidId(attemptId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(attemptId) &&
+          isValidSkillAssessmentAttempt(incoming(), userId, attemptId) &&
+          incoming().status == 'in_progress' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(attemptId) &&
+          isValidSkillAssessmentAttempt(incoming(), userId, attemptId) &&
+          existing().status == 'in_progress' &&
+          incoming().id == existing().id &&
+          incoming().userId == existing().userId &&
+          incoming().mode == existing().mode &&
+          incoming().skillId == existing().skillId &&
+          incoming().startedAt == existing().startedAt &&
+          incoming().expiresAt == existing().expiresAt &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'answers', 'status', 'submittedAt', 'reportId', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(attemptId);
+      }
+
+      match /assessmentReports/{reportId} {
+        allow get: if isValidId(reportId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(reportId) &&
+          isValidAssessmentReport(incoming(), userId, reportId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(reportId);
+      }
+
+      match /fresherAssessments/{reportId} {
+        allow get: if isValidId(reportId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(reportId) &&
+          isValidFresherAssessment(incoming(), userId, reportId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(reportId) &&
+          isValidFresherAssessment(incoming(), userId, reportId) &&
+          incoming().id == existing().id &&
+          incoming().userId == existing().userId &&
+          incoming().attemptId == existing().attemptId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'adoptedSkillIds', 'rejectedSkillIds', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(reportId);
+      }
+
+      match /optionalSections/{sectionId} {
+        allow get: if isValidId(sectionId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(sectionId) &&
+          isValidOptionalSection(incoming(), userId, sectionId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) &&
+          isValidId(sectionId) &&
+          isValidOptionalSection(incoming(), userId, sectionId) &&
+          incoming().id == existing().id &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'templateKey', 'title', 'description', 'visibility', 'isCustom', 'entries', 'updatedAt'
+          ]);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(sectionId);
       }
     }
   }

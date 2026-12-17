@@ -18,12 +18,20 @@ export function ProgressPage() {
       title="Progress Tracking & Learning Analytics"
       breadcrumb="SkillMirror / Progress Tracking"
       actions={
-        <Link
-          to="/app/skill-gap"
-          className="inline-flex items-center px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-        >
-          Reassess Skills
-        </Link>
+        <div className="flex items-center gap-2">
+          <Link
+            to="/app/assessments?tab=overview"
+            className="inline-flex items-center px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0"
+          >
+            Assessment Overview
+          </Link>
+          <Link
+            to="/app/skill-gap"
+            className="inline-flex items-center px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+          >
+            Reassess Skills
+          </Link>
+        </div>
       }
     >
       <div className="space-y-6">

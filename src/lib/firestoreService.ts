@@ -24,13 +24,29 @@ import {
   SEED_RESOURCES,
   SEED_SKILLS,
 } from '../shared/seedData.ts';
+import {
+  computeEvidenceForSkill,
+  levelToSelfDeclaredTag,
+} from '../shared/skillHelpers.ts';
+import {
+  normalizeOptionalSectionInput,
+} from '../shared/profileValidation.ts';
 import type {
+  AssessmentDraftAnswer,
   AuthUser,
   Career,
   CareerCategory,
+  FresherAssessmentReport,
+  IndividualAssessmentReport,
   LearningResource,
+  OptionalProfileSection,
+  OptionalProfileTemplateKey,
+  OptionalSectionEntry,
   ProficiencyLevel,
   ProgressEvent,
+  SectionVisibility,
+  SelfDeclaredTag,
+  SkillAssessmentAttempt,
   SkillCatalogItem,
   StudentCertification,
   StudentProfile,
@@ -66,6 +82,18 @@ function normalizeOptionalHttpUrl(raw: string, fieldLabel: string): string {
     throw new Error(`${fieldLabel} must start with http:// or https:// (or leave blank).`);
   }
   return trimmed.slice(0, 400);
+}
+
+function normalizeSafePhotoUrl(raw: string | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  if (/^\/avatars\/[a-zA-Z0-9_-]+\.svg$/.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https?:\/\/.+$/i.test(trimmed)) {
+    return trimmed.slice(0, 400);
+  }
+  throw new Error('Profile photo URL must start with https:// or select a built-in avatar.');
 }
 
 function makeUuidId(prefix: string): string {
@@ -258,6 +286,11 @@ export async function ensureUserAccountAndProfile(
           userId: uid,
           fullName,
           email,
+          phone: '',
+          location: '',
+          bio: '',
+          photoUrl: '',
+          graduationYear: '',
           college: (overrides?.college?.trim() || 'MIT Academy of Engineering (MITAOE), Alandi, Pune').slice(0, 160),
           department: (overrides?.department?.trim() || 'Computer Engineering').slice(0, 100),
           degree: 'B.Tech',
@@ -316,6 +349,10 @@ export interface RawWorkspaceData {
     items: Array<{ careerId: string; careerTitle: string; matchScore: number }>;
     createdAt: string;
   }>;
+  assessmentAttempts: SkillAssessmentAttempt[];
+  assessmentReports: IndividualAssessmentReport[];
+  fresherAssessments: FresherAssessmentReport[];
+  optionalSections: OptionalProfileSection[];
 }
 
 export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceData> {
@@ -331,9 +368,13 @@ export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceDa
       tasksSnap,
       eventsSnap,
       recsSnap,
+      attemptsSnap,
+      reportsSnap,
+      fresherSnap,
+      optionalSnap,
     ] = await Promise.all([
       getDoc(doc(db, 'users', uid, 'profiles', 'main')),
-      getDocs(query(collection(db, 'users', uid, 'studentSkills'), where('userId', '==', uid), limit(60))),
+      getDocs(query(collection(db, 'users', uid, 'studentSkills'), where('userId', '==', uid), limit(100))),
       getDocs(query(collection(db, 'users', uid, 'projects'), where('userId', '==', uid), limit(30))),
       getDocs(query(collection(db, 'users', uid, 'certifications'), where('userId', '==', uid), limit(30))),
       getDocs(query(collection(db, 'users', uid, 'savedCareers'), where('userId', '==', uid), limit(30))),
@@ -342,6 +383,10 @@ export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceDa
       getDocs(query(collection(db, 'users', uid, 'studyTasks'), where('userId', '==', uid), limit(500))),
       getDocs(query(collection(db, 'users', uid, 'progressEvents'), where('userId', '==', uid), orderBy('createdAt', 'desc'), limit(60))),
       getDocs(query(collection(db, 'users', uid, 'careerRecommendations'), where('userId', '==', uid), orderBy('createdAt', 'desc'), limit(10))),
+      getDocs(query(collection(db, 'users', uid, 'skillAssessments'), where('userId', '==', uid), orderBy('createdAt', 'desc'), limit(40))),
+      getDocs(query(collection(db, 'users', uid, 'assessmentReports'), where('userId', '==', uid), orderBy('createdAt', 'desc'), limit(50))),
+      getDocs(query(collection(db, 'users', uid, 'fresherAssessments'), where('userId', '==', uid), orderBy('createdAt', 'desc'), limit(15))),
+      getDocs(query(collection(db, 'users', uid, 'optionalSections'), where('userId', '==', uid), limit(40))),
     ]);
 
     const profile: StudentProfile | null = profileSnap.exists()
@@ -351,6 +396,11 @@ export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceDa
             userId: String(d.userId ?? uid),
             fullName: String(d.fullName ?? ''),
             email: String(d.email ?? ''),
+            phone: String(d.phone ?? ''),
+            location: String(d.location ?? ''),
+            bio: String(d.bio ?? ''),
+            photoUrl: String(d.photoUrl ?? ''),
+            graduationYear: String(d.graduationYear ?? ''),
             college: String(d.college ?? ''),
             department: String(d.department ?? ''),
             degree: String(d.degree ?? ''),
@@ -376,14 +426,39 @@ export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceDa
     const skills: StudentSkill[] = skillsSnap.docs
       .map((d) => {
         const data = d.data();
+        const prof = Number(data.proficiency ?? 0) as ProficiencyLevel;
+        const selfLevel =
+          data.selfDeclaredLevel !== undefined
+            ? (Number(data.selfDeclaredLevel) as ProficiencyLevel)
+            : Boolean(data.assessed)
+              ? prof
+              : 0;
+        const assessedLvl =
+          data.assessedLevel !== undefined && data.assessedLevel !== null
+            ? (Number(data.assessedLevel) as ProficiencyLevel)
+            : null;
+        const evidenceLvl =
+          data.evidenceLevel !== undefined && data.evidenceLevel !== null
+            ? (Number(data.evidenceLevel) as ProficiencyLevel)
+            : null;
         return {
           id: String(data.id ?? d.id),
           skillId: String(data.skillId ?? d.id),
           skillName: String(data.skillName ?? ''),
           category: data.category as StudentSkill['category'],
-          proficiency: Number(data.proficiency ?? 0) as ProficiencyLevel,
+          proficiency: prof,
           assessed: Boolean(data.assessed),
           notes: String(data.notes ?? ''),
+          selfDeclaredTag: (data.selfDeclaredTag as SelfDeclaredTag) ?? levelToSelfDeclaredTag(selfLevel),
+          selfDeclaredLevel: selfLevel,
+          assessedLevel: assessedLvl,
+          evidenceLevel: evidenceLvl,
+          evidenceCount: Number(data.evidenceCount ?? 0),
+          isCustom: Boolean(data.isCustom),
+          mappedCatalogSkillId: data.mappedCatalogSkillId ? String(data.mappedCatalogSkillId) : null,
+          lastAssessedAt: data.lastAssessedAt ? String(data.lastAssessedAt) : null,
+          latestReportId: data.latestReportId ? String(data.latestReportId) : null,
+          assessmentAttemptsCount: Number(data.assessmentAttemptsCount ?? 0),
           updatedAt: toIsoString(data.updatedAt),
         };
       })
@@ -499,6 +574,127 @@ export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceDa
       };
     });
 
+    const assessmentAttempts: SkillAssessmentAttempt[] = attemptsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id ?? d.id),
+        userId: String(data.userId ?? uid),
+        mode: (data.mode === 'fresher' ? 'fresher' : 'skill') as SkillAssessmentAttempt['mode'],
+        skillDocId: data.skillDocId ? String(data.skillDocId) : null,
+        skillId: String(data.skillId ?? ''),
+        skillName: String(data.skillName ?? ''),
+        category: String(data.category ?? ''),
+        status: (data.status as SkillAssessmentAttempt['status']) ?? 'in_progress',
+        durationSeconds: Number(data.durationSeconds ?? 420),
+        startedAt: String(data.startedAt ?? ''),
+        expiresAt: String(data.expiresAt ?? ''),
+        submittedAt: data.submittedAt ? String(data.submittedAt) : null,
+        questions: Array.isArray(data.questions) ? data.questions : [],
+        answers: Array.isArray(data.answers) ? data.answers : [],
+        attemptNumber: Number(data.attemptNumber ?? 1),
+        serverToken: String(data.serverToken ?? ''),
+        reportId: data.reportId ? String(data.reportId) : null,
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    });
+
+    const assessmentReports: IndividualAssessmentReport[] = reportsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id ?? d.id),
+        userId: String(data.userId ?? uid),
+        attemptId: String(data.attemptId ?? ''),
+        mode: (data.mode === 'fresher' ? 'fresher' : 'skill') as IndividualAssessmentReport['mode'],
+        skillDocId: data.skillDocId ? String(data.skillDocId) : null,
+        skillId: String(data.skillId ?? ''),
+        skillName: String(data.skillName ?? ''),
+        category: String(data.category ?? ''),
+        attemptNumber: Number(data.attemptNumber ?? 1),
+        completedAt: String(data.completedAt ?? toIsoString(data.createdAt)),
+        durationTakenSeconds: Number(data.durationTakenSeconds ?? 0),
+        expiredAutoSubmitted: Boolean(data.expiredAutoSubmitted),
+        rawScore: Number(data.rawScore ?? 0),
+        maxScore: Number(data.maxScore ?? 100),
+        percentage: Number(data.percentage ?? 0),
+        assessedLevel: Number(data.assessedLevel ?? 1) as ProficiencyLevel,
+        selfDeclaredLevel: Number(data.selfDeclaredLevel ?? 0) as ProficiencyLevel,
+        evidenceLevel:
+          data.evidenceLevel !== undefined && data.evidenceLevel !== null
+            ? (Number(data.evidenceLevel) as ProficiencyLevel)
+            : null,
+        topicBreakdown: Array.isArray(data.topicBreakdown) ? data.topicBreakdown : [],
+        strengths: Array.isArray(data.strengths) ? data.strengths.map(String) : [],
+        weaknesses: Array.isArray(data.weaknesses) ? data.weaknesses.map(String) : [],
+        knowledgeGaps: Array.isArray(data.knowledgeGaps) ? data.knowledgeGaps.map(String) : [],
+        areasForImprovement: Array.isArray(data.areasForImprovement) ? data.areasForImprovement.map(String) : [],
+        suggestedExercises: Array.isArray(data.suggestedExercises) ? data.suggestedExercises.map(String) : [],
+        recommendedResources: Array.isArray(data.recommendedResources) ? data.recommendedResources : [],
+        nextSteps: Array.isArray(data.nextSteps) ? data.nextSteps.map(String) : [],
+        aiExplanation: data.aiExplanation ? String(data.aiExplanation) : null,
+        generationSource: data.generationSource === 'gemini-assisted' ? 'gemini-assisted' : 'deterministic',
+        disclaimer: String(data.disclaimer ?? ''),
+      };
+    });
+
+    const fresherAssessments: FresherAssessmentReport[] = fresherSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id ?? d.id),
+        userId: String(data.userId ?? uid),
+        attemptId: String(data.attemptId ?? ''),
+        completedAt: String(data.completedAt ?? toIsoString(data.createdAt)),
+        expiredAutoSubmitted: Boolean(data.expiredAutoSubmitted),
+        rawScore: Number(data.rawScore ?? 0),
+        maxScore: Number(data.maxScore ?? 100),
+        percentage: Number(data.percentage ?? 0),
+        topicBreakdown: Array.isArray(data.topicBreakdown) ? data.topicBreakdown : [],
+        knowledgeSummary: String(data.knowledgeSummary ?? ''),
+        strengths: Array.isArray(data.strengths) ? data.strengths.map(String) : [],
+        growthAreas: Array.isArray(data.growthAreas) ? data.growthAreas.map(String) : [],
+        recommendedSkills: Array.isArray(data.recommendedSkills) ? data.recommendedSkills : [],
+        learningSequence: Array.isArray(data.learningSequence) ? data.learningSequence.map(String) : [],
+        suitableCareers: Array.isArray(data.suitableCareers) ? data.suitableCareers : [],
+        nextSteps: Array.isArray(data.nextSteps) ? data.nextSteps.map(String) : [],
+        adoptedSkillIds: Array.isArray(data.adoptedSkillIds) ? data.adoptedSkillIds.map(String) : [],
+        rejectedSkillIds: Array.isArray(data.rejectedSkillIds) ? data.rejectedSkillIds.map(String) : [],
+        aiExplanation: data.aiExplanation ? String(data.aiExplanation) : null,
+        disclaimer: String(data.disclaimer ?? ''),
+      };
+    });
+
+    const optionalSections: OptionalProfileSection[] = optionalSnap.docs
+      .map((d) => {
+        const data = d.data();
+        const rawEntries = Array.isArray(data.entries) ? data.entries : [];
+        const entries: OptionalSectionEntry[] = rawEntries.map((item: Record<string, unknown>, idx: number) => ({
+          id: String(item.id ?? `entry-${idx + 1}`),
+          title: String(item.title ?? ''),
+          subtitle: String(item.subtitle ?? ''),
+          period: String(item.period ?? ''),
+          url: String(item.url ?? ''),
+          description: String(item.description ?? ''),
+          tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
+          attachmentId: item.attachmentId ? String(item.attachmentId) : null,
+          attachmentName: item.attachmentName ? String(item.attachmentName) : null,
+          attachmentMime: item.attachmentMime ? String(item.attachmentMime) : null,
+          attachmentSizeBytes:
+            typeof item.attachmentSizeBytes === 'number' ? item.attachmentSizeBytes : null,
+        }));
+        return {
+          id: String(data.id ?? d.id),
+          userId: String(data.userId ?? uid),
+          templateKey: (data.templateKey as OptionalProfileTemplateKey) ?? 'custom',
+          title: String(data.title ?? ''),
+          description: String(data.description ?? ''),
+          visibility: data.visibility === 'visible' ? 'visible' : 'private',
+          isCustom: Boolean(data.isCustom),
+          entries,
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        } satisfies OptionalProfileSection;
+      })
+      .sort((a, b) => a.title.localeCompare(b.title));
+
     return {
       profile,
       skills,
@@ -510,6 +706,10 @@ export async function loadUserWorkspaceData(uid: string): Promise<RawWorkspaceDa
       studyPlans,
       progressEvents,
       recommendationsHistory,
+      assessmentAttempts,
+      assessmentReports,
+      fresherAssessments,
+      optionalSections,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}`);
@@ -538,9 +738,15 @@ export async function saveStudentProfileDoc(
     const onboardingStep = Number.isFinite(parsedStep)
       ? Math.max(1, Math.min(5, Math.round(parsedStep)))
       : 1;
+    const safePhotoUrl = normalizeSafePhotoUrl(payload.photoUrl);
 
     const editableFields = {
       fullName: cleanName,
+      phone: (payload.phone ?? '').trim().slice(0, 30),
+      location: (payload.location ?? '').trim().slice(0, 120),
+      bio: (payload.bio ?? '').trim().slice(0, 600),
+      photoUrl: safePhotoUrl,
+      graduationYear: (payload.graduationYear ?? '').trim().slice(0, 20),
       college: payload.college.trim().slice(0, 160),
       department: payload.department.trim().slice(0, 100),
       degree: payload.degree.trim().slice(0, 60),
@@ -588,59 +794,120 @@ export async function saveStudentProfileDoc(
 export async function upsertStudentSkillDoc(
   uid: string,
   input: {
+    skillDocId?: string;
     skillId: string;
     skillName: string;
     category: StudentSkill['category'];
     proficiency: ProficiencyLevel;
     assessed: boolean;
     notes: string;
+    selfDeclaredTag?: SelfDeclaredTag;
+    selfDeclaredLevel?: ProficiencyLevel;
+    isCustom?: boolean;
+    mappedCatalogSkillId?: string | null;
+    projects?: StudentProject[];
+    certifications?: StudentCertification[];
   },
 ): Promise<void> {
   const safeSkillId = sanitizeId(input.skillId);
-  const path = `users/${uid}/studentSkills/${safeSkillId}`;
+  const safeDocId = sanitizeId(input.skillDocId || input.skillId);
+  const path = `users/${uid}/studentSkills/${safeDocId}`;
   try {
-    const ref = doc(db, 'users', uid, 'studentSkills', safeSkillId);
+    const ref = doc(db, 'users', uid, 'studentSkills', safeDocId);
     const snap = await getDoc(ref);
-    const assessed = input.assessed && input.proficiency > 0;
-    const proficiency = assessed ? input.proficiency : 0;
-    const previousProficiency = snap.exists() ? Number(snap.data().proficiency ?? 0) : null;
+    const existingData = snap.exists() ? snap.data() : null;
+
+    const cleanName = input.skillName.trim().slice(0, 100);
+    if (!cleanName) {
+      throw new Error('Skill name is required.');
+    }
+
+    const selfLevel =
+      input.selfDeclaredLevel !== undefined
+        ? input.selfDeclaredLevel
+        : input.assessed && input.proficiency > 0
+          ? input.proficiency
+          : 0;
+    const selfTag = input.selfDeclaredTag ?? levelToSelfDeclaredTag(selfLevel);
+
+    // Preserve verified assessment track if it already exists!
+    const existingAssessedLevel =
+      existingData && existingData.assessedLevel !== undefined && existingData.assessedLevel !== null
+        ? (Number(existingData.assessedLevel) as ProficiencyLevel)
+        : null;
+
+    const effectiveLevel: ProficiencyLevel =
+      existingAssessedLevel !== null && existingAssessedLevel > 0
+        ? existingAssessedLevel
+        : selfLevel;
+    const effectiveAssessed = effectiveLevel > 0;
+
+    const evidence = computeEvidenceForSkill(
+      cleanName,
+      input.mappedCatalogSkillId ?? (input.isCustom ? null : safeSkillId),
+      input.projects ?? [],
+      input.certifications ?? [],
+    );
+
+    const previousProficiency = existingData ? Number(existingData.proficiency ?? 0) : null;
 
     const batch = writeBatch(db);
     if (!snap.exists()) {
       batch.set(ref, {
-        id: safeSkillId,
+        id: safeDocId,
         userId: uid,
         skillId: safeSkillId,
-        skillName: input.skillName.trim().slice(0, 100),
+        skillName: cleanName,
         category: input.category.slice(0, 60),
-        proficiency,
-        assessed,
+        proficiency: effectiveLevel,
+        assessed: effectiveAssessed,
         notes: input.notes.trim().slice(0, 400),
+        selfDeclaredTag: selfTag,
+        selfDeclaredLevel: selfLevel,
+        assessedLevel: null,
+        evidenceLevel: evidence.evidenceLevel,
+        evidenceCount: evidence.evidenceCount,
+        isCustom: Boolean(input.isCustom),
+        mappedCatalogSkillId: input.mappedCatalogSkillId ? sanitizeId(input.mappedCatalogSkillId) : null,
+        lastAssessedAt: null,
+        latestReportId: null,
+        assessmentAttemptsCount: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       batch.update(ref, {
-        skillName: input.skillName.trim().slice(0, 100),
+        skillName: cleanName,
         category: input.category.slice(0, 60),
-        proficiency,
-        assessed,
+        proficiency: effectiveLevel,
+        assessed: effectiveAssessed,
         notes: input.notes.trim().slice(0, 400),
+        selfDeclaredTag: selfTag,
+        selfDeclaredLevel: selfLevel,
+        evidenceLevel: evidence.evidenceLevel,
+        evidenceCount: evidence.evidenceCount,
+        isCustom: existingData?.isCustom !== undefined ? Boolean(existingData.isCustom) : Boolean(input.isCustom),
+        mappedCatalogSkillId:
+          input.mappedCatalogSkillId !== undefined
+            ? input.mappedCatalogSkillId
+              ? sanitizeId(input.mappedCatalogSkillId)
+              : null
+            : existingData?.mappedCatalogSkillId ?? null,
         updatedAt: serverTimestamp(),
       });
     }
 
-    if (previousProficiency === null || previousProficiency !== proficiency) {
+    if (previousProficiency === null || previousProficiency !== effectiveLevel) {
       const eventId = makeUuidId('ev');
       batch.set(doc(db, 'users', uid, 'progressEvents', eventId), {
         id: eventId,
         userId: uid,
         eventType: 'skill_updated',
-        title: `Updated ${input.skillName.trim().slice(0, 100)} proficiency`,
+        title: `Updated ${cleanName} (${selfTag})`,
         skillId: safeSkillId,
         hoursLogged: 0,
         proficiencyBefore: previousProficiency,
-        proficiencyAfter: proficiency,
+        proficiencyAfter: effectiveLevel,
         createdAt: serverTimestamp(),
       });
     }
@@ -737,6 +1004,115 @@ export async function deleteStudentCertificationDoc(uid: string, certId: string)
   const path = `users/${uid}/certifications/${certId}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'certifications', certId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveOptionalProfileSectionDoc(
+  uid: string,
+  input: {
+    id?: string;
+    templateKey: OptionalProfileTemplateKey;
+    title: string;
+    description?: string;
+    visibility?: SectionVisibility;
+    isCustom?: boolean;
+    entries: Array<{
+      id?: string;
+      title: string;
+      subtitle?: string;
+      period?: string;
+      url?: string;
+      description?: string;
+      tags?: string[];
+      attachmentId?: string | null;
+      attachmentName?: string | null;
+      attachmentMime?: string | null;
+      attachmentSizeBytes?: number | null;
+    }>;
+  },
+): Promise<string> {
+  const normalized = normalizeOptionalSectionInput(input);
+  if (!normalized.valid || !normalized.section) {
+    throw new Error(normalized.error || 'Invalid optional profile section.');
+  }
+  const sec = normalized.section;
+  const safeSectionId = sanitizeId(sec.id, 'sec');
+  const path = `users/${uid}/optionalSections/${safeSectionId}`;
+
+  try {
+    const ref = doc(db, 'users', uid, 'optionalSections', safeSectionId);
+    const snap = await getDocPreferServer(ref);
+    const firestoreEntries = sec.entries.map((entry) => ({
+      id: entry.id,
+      title: entry.title,
+      subtitle: entry.subtitle,
+      period: entry.period,
+      url: entry.url,
+      description: entry.description,
+      tags: entry.tags,
+      attachmentId: entry.attachmentId,
+      attachmentName: entry.attachmentName,
+      attachmentMime: entry.attachmentMime,
+      attachmentSizeBytes: entry.attachmentSizeBytes,
+    }));
+
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: safeSectionId,
+        userId: uid,
+        templateKey: sec.templateKey,
+        title: sec.title,
+        description: sec.description,
+        visibility: sec.visibility,
+        isCustom: sec.isCustom,
+        entries: firestoreEntries,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        templateKey: sec.templateKey,
+        title: sec.title,
+        description: sec.description,
+        visibility: sec.visibility,
+        isCustom: sec.isCustom,
+        entries: firestoreEntries,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return safeSectionId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateOptionalProfileSectionVisibilityDoc(
+  uid: string,
+  sectionId: string,
+  visibility: SectionVisibility,
+): Promise<void> {
+  const safeId = sanitizeId(sectionId, 'sec');
+  const path = `users/${uid}/optionalSections/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'optionalSections', safeId), {
+      visibility: visibility === 'visible' ? 'visible' : 'private',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteOptionalProfileSectionDoc(
+  uid: string,
+  sectionId: string,
+): Promise<void> {
+  const safeId = sanitizeId(sectionId, 'sec');
+  const path = `users/${uid}/optionalSections/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'optionalSections', safeId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1404,5 +1780,402 @@ export async function setAdminUserRoleDoc(
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${targetUser.uid}`);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Evidence Sync, Timed Skill Assessments, Reports, Fresher Discovery & Deletion
+// -----------------------------------------------------------------------------
+
+export async function syncAllSkillsEvidenceDocs(
+  uid: string,
+  skills: StudentSkill[],
+  projects: StudentProject[],
+  certifications: StudentCertification[],
+): Promise<void> {
+  if (skills.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    let dirty = 0;
+    for (const sk of skills) {
+      const evidence = computeEvidenceForSkill(
+        sk.skillName,
+        sk.mappedCatalogSkillId ?? (sk.isCustom ? null : sk.skillId),
+        projects,
+        certifications,
+      );
+      const prevLevel = sk.evidenceLevel ?? null;
+      const prevCount = sk.evidenceCount ?? 0;
+      if (evidence.evidenceLevel !== prevLevel || evidence.evidenceCount !== prevCount) {
+        batch.update(doc(db, 'users', uid, 'studentSkills', sk.id), {
+          evidenceLevel: evidence.evidenceLevel,
+          evidenceCount: evidence.evidenceCount,
+          updatedAt: serverTimestamp(),
+        });
+        dirty += 1;
+      }
+    }
+    if (dirty > 0) {
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/studentSkills`);
+  }
+}
+
+function cleanFirestoreQuestion(q: SkillAssessmentAttempt['questions'][number]) {
+  return {
+    id: String(q.id),
+    type: q.type,
+    topic: String(q.topic ?? '').slice(0, 120),
+    difficulty: q.difficulty,
+    prompt: String(q.prompt ?? '').slice(0, 800),
+    ...(q.codeSnippet ? { codeSnippet: String(q.codeSnippet).slice(0, 800) } : {}),
+    ...(Array.isArray(q.options) ? { options: q.options.map(String) } : {}),
+    ...(Array.isArray(q.rubricCriteria) ? { rubricCriteria: q.rubricCriteria.map(String) } : {}),
+    ...(typeof q.minChars === 'number' ? { minChars: q.minChars } : {}),
+    maxPoints: Number(q.maxPoints ?? 20),
+  };
+}
+
+function cleanFirestoreAnswer(a: AssessmentDraftAnswer) {
+  return {
+    questionId: String(a.questionId),
+    ...(a.selectedIndex !== undefined && a.selectedIndex !== null
+      ? { selectedIndex: Number(a.selectedIndex) }
+      : {}),
+    ...(typeof a.writtenResponse === 'string' && a.writtenResponse.length > 0
+      ? { writtenResponse: a.writtenResponse.slice(0, 3000) }
+      : {}),
+  };
+}
+
+export async function saveStartedAssessmentAttemptDoc(
+  uid: string,
+  session: {
+    attemptId: string;
+    mode: SkillAssessmentAttempt['mode'];
+    skillDocId: string | null;
+    skillId: string;
+    skillName: string;
+    category: string;
+    attemptNumber: number;
+    durationSeconds: number;
+    startedAt: string;
+    expiresAt: string;
+    questions: SkillAssessmentAttempt['questions'];
+    serverToken: string;
+  },
+): Promise<void> {
+  const safeAttemptId = sanitizeId(session.attemptId, 'att');
+  const path = `users/${uid}/skillAssessments/${safeAttemptId}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'skillAssessments', safeAttemptId), {
+      id: safeAttemptId,
+      userId: uid,
+      mode: session.mode,
+      skillDocId: session.skillDocId ? sanitizeId(session.skillDocId) : null,
+      skillId: sanitizeId(session.skillId, 'skill'),
+      skillName: session.skillName.trim().slice(0, 100) || 'Skill Assessment',
+      category: session.category.trim().slice(0, 60) || 'Domain & Other',
+      status: 'in_progress',
+      durationSeconds: Math.max(60, Math.min(3600, Math.round(session.durationSeconds))),
+      startedAt: session.startedAt.slice(0, 40),
+      expiresAt: session.expiresAt.slice(0, 40),
+      submittedAt: null,
+      questions: session.questions.slice(0, 20).map(cleanFirestoreQuestion),
+      answers: [],
+      attemptNumber: Math.max(1, Math.min(500, Math.round(session.attemptNumber))),
+      serverToken: session.serverToken.slice(0, 8192),
+      reportId: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAssessmentDraftAnswersDoc(
+  uid: string,
+  attemptId: string,
+  answers: AssessmentDraftAnswer[],
+): Promise<void> {
+  const safeAttemptId = sanitizeId(attemptId, 'att');
+  const path = `users/${uid}/skillAssessments/${safeAttemptId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'skillAssessments', safeAttemptId), {
+      answers: answers.slice(0, 20).map(cleanFirestoreAnswer),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if attempt was already finalized concurrently
+  }
+}
+
+export async function finalizeSubmittedAssessmentDocs(params: {
+  uid: string;
+  attemptId: string;
+  attemptStatus: 'submitted' | 'expired';
+  submittedAt: string;
+  answers: AssessmentDraftAnswer[];
+  individualReport: IndividualAssessmentReport;
+  fresherReport: FresherAssessmentReport | null;
+  targetSkillDoc: StudentSkill | null;
+  fallbackSkillInput?: {
+    skillId: string;
+    skillName: string;
+    category: StudentSkill['category'];
+    isCustom: boolean;
+    mappedCatalogSkillId: string | null;
+    projects: StudentProject[];
+    certifications: StudentCertification[];
+  };
+}): Promise<void> {
+  const safeAttemptId = sanitizeId(params.attemptId, 'att');
+  const safeReportId = sanitizeId(params.individualReport.id, 'rep');
+  const path = `users/${params.uid}/assessmentReports/${safeReportId}`;
+
+  try {
+    const batch = writeBatch(db);
+    const rep = params.individualReport;
+
+    // 1. Lock attempt document if it exists
+    const attemptRef = doc(db, 'users', params.uid, 'skillAssessments', safeAttemptId);
+    const attemptSnap = await getDoc(attemptRef);
+    if (attemptSnap.exists() && attemptSnap.data().status === 'in_progress') {
+      batch.update(attemptRef, {
+        status: params.attemptStatus,
+        submittedAt: params.submittedAt.slice(0, 40),
+        answers: params.answers.slice(0, 20).map(cleanFirestoreAnswer),
+        reportId: safeReportId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // 2. Write immutable individual assessment report
+    batch.set(doc(db, 'users', params.uid, 'assessmentReports', safeReportId), {
+      id: safeReportId,
+      userId: params.uid,
+      attemptId: safeAttemptId,
+      mode: rep.mode,
+      skillDocId: rep.skillDocId ? sanitizeId(rep.skillDocId) : null,
+      skillId: sanitizeId(rep.skillId, 'skill'),
+      skillName: rep.skillName.slice(0, 100),
+      category: rep.category.slice(0, 60),
+      attemptNumber: Math.max(1, Math.round(rep.attemptNumber)),
+      completedAt: rep.completedAt.slice(0, 40),
+      durationTakenSeconds: Math.max(0, Math.min(7200, Math.round(rep.durationTakenSeconds))),
+      expiredAutoSubmitted: Boolean(rep.expiredAutoSubmitted),
+      rawScore: Math.max(0, Math.min(200, Number(rep.rawScore))),
+      maxScore: Math.max(1, Math.min(200, Number(rep.maxScore))),
+      percentage: Math.max(0, Math.min(100, Math.round(rep.percentage))),
+      assessedLevel: Math.max(0, Math.min(5, Math.round(rep.assessedLevel))),
+      selfDeclaredLevel: Math.max(0, Math.min(5, Math.round(rep.selfDeclaredLevel))),
+      evidenceLevel:
+        rep.evidenceLevel !== null && rep.evidenceLevel !== undefined
+          ? Math.max(0, Math.min(5, Math.round(rep.evidenceLevel)))
+          : null,
+      topicBreakdown: rep.topicBreakdown.slice(0, 15),
+      strengths: rep.strengths.slice(0, 10),
+      weaknesses: rep.weaknesses.slice(0, 10),
+      knowledgeGaps: rep.knowledgeGaps.slice(0, 10),
+      areasForImprovement: rep.areasForImprovement.slice(0, 10),
+      suggestedExercises: rep.suggestedExercises.slice(0, 8),
+      recommendedResources: rep.recommendedResources.slice(0, 6),
+      nextSteps: rep.nextSteps.slice(0, 8),
+      aiExplanation: rep.aiExplanation ? rep.aiExplanation.slice(0, 1600) : null,
+      generationSource: rep.generationSource,
+      disclaimer: rep.disclaimer.slice(0, 500),
+      createdAt: serverTimestamp(),
+    });
+
+    // 3. Write Fresher discovery report if fresher mode
+    if (params.fresherReport) {
+      const fr = params.fresherReport;
+      batch.set(doc(db, 'users', params.uid, 'fresherAssessments', safeReportId), {
+        id: safeReportId,
+        userId: params.uid,
+        attemptId: safeAttemptId,
+        completedAt: fr.completedAt.slice(0, 40),
+        expiredAutoSubmitted: Boolean(fr.expiredAutoSubmitted),
+        rawScore: Math.max(0, Math.min(200, Number(fr.rawScore))),
+        maxScore: Math.max(1, Math.min(200, Number(fr.maxScore))),
+        percentage: Math.max(0, Math.min(100, Math.round(fr.percentage))),
+        topicBreakdown: fr.topicBreakdown.slice(0, 15),
+        knowledgeSummary: fr.knowledgeSummary.slice(0, 1200),
+        strengths: fr.strengths.slice(0, 10),
+        growthAreas: fr.growthAreas.slice(0, 10),
+        recommendedSkills: fr.recommendedSkills.slice(0, 20),
+        learningSequence: fr.learningSequence.slice(0, 10),
+        suitableCareers: fr.suitableCareers.slice(0, 6),
+        nextSteps: fr.nextSteps.slice(0, 8),
+        adoptedSkillIds: [],
+        rejectedSkillIds: [],
+        aiExplanation: fr.aiExplanation ? fr.aiExplanation.slice(0, 1600) : null,
+        disclaimer: fr.disclaimer.slice(0, 500),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // 4. Update ONLY assessed track & effective proficiency on target studentSkill (preserving selfDeclaredLevel!)
+    if (rep.mode === 'skill') {
+      const existingSkill = params.targetSkillDoc;
+      if (existingSkill) {
+        const skillRef = doc(db, 'users', params.uid, 'studentSkills', existingSkill.id);
+        batch.update(skillRef, {
+          assessedLevel: rep.assessedLevel,
+          proficiency: rep.assessedLevel,
+          assessed: rep.assessedLevel > 0,
+          lastAssessedAt: rep.completedAt.slice(0, 40),
+          latestReportId: safeReportId,
+          assessmentAttemptsCount: Math.min(
+            500,
+            (existingSkill.assessmentAttemptsCount ?? 0) + 1,
+          ),
+          updatedAt: serverTimestamp(),
+        });
+      } else if (params.fallbackSkillInput) {
+        const safeSkillId = sanitizeId(params.fallbackSkillInput.skillId, 'skill');
+        const ev = computeEvidenceForSkill(
+          params.fallbackSkillInput.skillName,
+          params.fallbackSkillInput.mappedCatalogSkillId,
+          params.fallbackSkillInput.projects,
+          params.fallbackSkillInput.certifications,
+        );
+        batch.set(doc(db, 'users', params.uid, 'studentSkills', safeSkillId), {
+          id: safeSkillId,
+          userId: params.uid,
+          skillId: safeSkillId,
+          skillName: params.fallbackSkillInput.skillName.trim().slice(0, 100),
+          category: params.fallbackSkillInput.category.slice(0, 60),
+          proficiency: rep.assessedLevel,
+          assessed: rep.assessedLevel > 0,
+          notes: '',
+          selfDeclaredTag: 'Not Sure',
+          selfDeclaredLevel: 0,
+          assessedLevel: rep.assessedLevel,
+          evidenceLevel: ev.evidenceLevel,
+          evidenceCount: ev.evidenceCount,
+          isCustom: params.fallbackSkillInput.isCustom,
+          mappedCatalogSkillId: params.fallbackSkillInput.mappedCatalogSkillId
+            ? sanitizeId(params.fallbackSkillInput.mappedCatalogSkillId)
+            : null,
+          lastAssessedAt: rep.completedAt.slice(0, 40),
+          latestReportId: safeReportId,
+          assessmentAttemptsCount: 1,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    // 5. Append progress timeline event
+    const evId = makeUuidId('ev');
+    batch.set(doc(db, 'users', params.uid, 'progressEvents', evId), {
+      id: evId,
+      userId: params.uid,
+      eventType: rep.mode === 'fresher' ? 'fresher_completed' : 'assessment_completed',
+      title:
+        rep.mode === 'fresher'
+          ? `Completed Fresher Discovery Assessment (${rep.percentage}%)`
+          : `Assessed ${rep.skillName}: ${rep.percentage}% (Level ${rep.assessedLevel}/5)`,
+      skillId: rep.mode === 'fresher' ? null : sanitizeId(rep.skillId, 'skill'),
+      hoursLogged: 0,
+      proficiencyBefore: params.targetSkillDoc?.assessedLevel ?? params.targetSkillDoc?.proficiency ?? null,
+      proficiencyAfter: rep.mode === 'fresher' ? null : rep.assessedLevel,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateFresherAdoptionDoc(
+  uid: string,
+  reportId: string,
+  adoptedSkillIds: string[],
+  rejectedSkillIds: string[],
+): Promise<void> {
+  const safeId = sanitizeId(reportId, 'rep');
+  const path = `users/${uid}/fresherAssessments/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'fresherAssessments', safeId), {
+      adoptedSkillIds: adoptedSkillIds.slice(0, 30),
+      rejectedSkillIds: rejectedSkillIds.slice(0, 30),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAllUserFirestoreData(uid: string): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    // 1. Delete studyPlans FIRST so studyTasks deletion rule (!existsAfter(studyPlan)) passes even for completed plans
+    const plansSnap = await getDocs(
+      query(collection(db, 'users', uid, 'studyPlans'), where('userId', '==', uid), limit(100)),
+    );
+    if (!plansSnap.empty) {
+      const planBatch = writeBatch(db);
+      for (const d of plansSnap.docs) {
+        planBatch.delete(d.ref);
+      }
+      await planBatch.commit();
+    }
+
+    // 2. Delete all remaining user-owned subcollections
+    const remainingCollections = [
+      'studyTasks',
+      'profiles',
+      'studentSkills',
+      'projects',
+      'certifications',
+      'savedCareers',
+      'bookmarkedResources',
+      'progressEvents',
+      'careerRecommendations',
+      'skillGapAssessments',
+      'skillAssessments',
+      'assessmentReports',
+      'fresherAssessments',
+      'optionalSections',
+    ] as const;
+
+    const snaps = await Promise.all(
+      remainingCollections.map((sub) =>
+        getDocs(query(collection(db, 'users', uid, sub), where('userId', '==', uid), limit(500))),
+      ),
+    );
+
+    const refsToDelete = snaps.flatMap((s) => s.docs.map((d) => d.ref));
+    // Fallback explicit profile/main ref in case query missed anything
+    const mainProfileRef = doc(db, 'users', uid, 'profiles', 'main');
+    if (!refsToDelete.some((r) => r.path === mainProfileRef.path)) {
+      const mainSnap = await getDoc(mainProfileRef);
+      if (mainSnap.exists()) refsToDelete.push(mainProfileRef);
+    }
+
+    const CHUNK = 400;
+    for (let i = 0; i < refsToDelete.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const ref of refsToDelete.slice(i, i + CHUNK)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+
+    // 3. Delete root user account document
+    const userRef = doc(db, 'users', uid);
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      await deleteDoc(userRef);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
